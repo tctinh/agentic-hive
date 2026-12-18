@@ -1596,12 +1596,39 @@ function zoomTerminal(delta) {
 // The footer is hidden on phones; a dot by the name carries its state.
 // Browser bars take a lot of a phone screen; full screen hides them until
 // Back or a swipe. Installed to the home screen, the dashboard has none.
-function toggleFullscreen() {
-  const d = document;
-  if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
-  else { const el = d.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el, { navigationUI: "hide" })?.catch?.(() => {}); }
+const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+function enterFullscreen() {
+  const el = document.documentElement;
+  return Promise.resolve((el.requestFullscreen || el.webkitRequestFullscreen)?.call(el, { navigationUI: "hide" })).catch(() => {});
 }
-document.addEventListener("fullscreenchange", () => { setTimeout(fitTerminal, 120); });
+function leaveFullscreen() {
+  if (isFullscreen()) Promise.resolve((document.exitFullscreen || document.webkitExitFullscreen).call(document)).catch(() => {});
+}
+// On a phone the terminal opens full screen. Leaving that full screen with
+// Back closes the terminal too, so one Back does both; the button only
+// toggles full screen.
+let termAutoFull = false, termFullToggling = false;
+function toggleFullscreen() {
+  termFullToggling = true;
+  termAutoFull = false;
+  if (isFullscreen()) leaveFullscreen(); else enterFullscreen();
+  setTimeout(() => { termFullToggling = false; }, 600);
+}
+function autoFullscreenTerminal() {
+  if (!matchMedia("(pointer: coarse)").matches || matchMedia("(display-mode: standalone)").matches) return;
+  if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled) || isFullscreen()) return;
+  termAutoFull = true;
+  enterFullscreen();
+}
+const onFullscreenChange = () => {
+  setTimeout(fitTerminal, 120);
+  if (!isFullscreen() && termAutoFull && !termFullToggling && $("term-modal").style.display !== "none") {
+    termAutoFull = false;
+    closeTerminal();
+  }
+};
+document.addEventListener("fullscreenchange", onFullscreenChange);
+document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled) || matchMedia("(display-mode: standalone)").matches) {
   $("term-full").style.display = "none";
 }
@@ -1614,6 +1641,7 @@ function termState(state) {
 
 function openTerminal(member) {
   if (!history.state?.terminal) history.pushState({ ...(history.state || {}), terminal: true }, "", location.href);
+  autoFullscreenTerminal();
   activeMember = member;
   $("term-member-name").textContent = member ? memberName(member) : "Host shell (hive user)";
   $("term-badge").textContent = member ? "MEMBER" : "SHELL";
@@ -1737,6 +1765,8 @@ window.addEventListener("popstate", () => {
 });
 
 function hideTerminal() {
+  termAutoFull = false;
+  leaveFullscreen();  // full screen is for the terminal
   if (activeWs) {
     try { activeWs.close(); } catch(e) {}
     activeWs = null;

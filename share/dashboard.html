@@ -1426,6 +1426,11 @@ const TERM_KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", up: "\x1b[A", down: 
 const smallScreen = () => window.innerWidth < 640;
 
 function sendTermInput(data) {
+  // A tap before the terminal has measured its cells makes xterm report the
+  // mouse at "NaN;NaN" (e.g. "\x1b[<0;NaN;NaNM"). Agents read that as typed
+  // text, which fills their prompt and blocks Hive delivery. No key or paste
+  // produces it, so drop it.
+  if (/\x1b\[<?\d*;?NaN/.test(data) || /;NaN[Mm]/.test(data)) return;
   if (activeWs && activeWs.readyState === WebSocket.OPEN) activeWs.send(JSON.stringify({ type: "input", data }));
 }
 

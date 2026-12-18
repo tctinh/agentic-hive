@@ -42,6 +42,9 @@ LockPersonality=true
 # The dashboard launches Node/Bun harnesses; they need executable JIT memory.
 MemoryDenyWriteExecute=false
 SystemCallArchitectures=native
+# Members run in a tmux server this service starts. Restarting the
+# dashboard (e.g. on upgrade) must stop only hive-web, not the members.
+KillMode=process
 Restart=on-failure
 RestartSec=2
 

@@ -363,6 +363,9 @@ Environment=GIT_CONFIG_VALUE_0=*
 Environment=PATH=$BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 $cap
 ExecStart=$BIN_DIR/hive-web --address $ADDRESS --port $PORT
+# Members run in a tmux server this service starts. Restarting the
+# dashboard (e.g. on upgrade) must stop only hive-web, not the members.
+KillMode=process
 NoNewPrivileges=true
 ProtectSystem=strict
 # The browser host shell needs the hive account's own home for history

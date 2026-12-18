@@ -850,6 +850,38 @@ while True:
             if bridge.proc:
                 bridge.proc.wait(timeout=2)
 
+    def test_host_shell_is_a_tmux_session_that_survives_disconnect(self):
+        tmp = tempfile.mkdtemp()
+        env = {**os.environ, "TMUX_TMPDIR": tmp, "HIVE_USER": pwd_name()}
+        with patch.dict(os.environ, env):
+            cmd, target = web.host_shell_command(None, tmp)
+            named, named_target = web.host_shell_command("bee keeper", tmp)
+        self.assertEqual(target, "=beekeeper-shell")
+        self.assertEqual(named_target, "=beekeeper-shell-bee_keeper")
+        self.assertIn("HIVE_MEMBER=bee keeper", named)
+        self.assertFalse(target.startswith("=hive-"))
+        tmux = lambda *a: subprocess.run(["tmux", *a], env=env, capture_output=True, text=True)
+        try:
+            # First connection creates the session; the client then goes away.
+            client = subprocess.Popen(["script", "-qfc", " ".join(map(repr, cmd)), "/dev/null"],
+                                      env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            for _ in range(50):
+                if tmux("has-session", "-t", target).returncode == 0:
+                    break
+                time.sleep(0.1)
+            tmux("send-keys", "-t", target + ":", "export KEPT=yes", "Enter")
+            client.kill(); client.wait()
+            self.assertEqual(tmux("has-session", "-t", target).returncode, 0)
+            # The next connection reattaches to the same shell.
+            tmux("send-keys", "-t", target + ":", "echo kept=$KEPT", "Enter")
+            for _ in range(50):
+                if "kept=yes" in tmux("capture-pane", "-p", "-t", target + ":").stdout:
+                    break
+                time.sleep(0.1)
+            self.assertIn("kept=yes", tmux("capture-pane", "-p", "-t", target + ":").stdout)
+        finally:
+            tmux("kill-server")
+
     def test_quota_refresh_and_antigravity_state(self):
         self.assertEqual(self.request("/api/quota/refresh", {}, origin="https://evil.example")[0], 403)
         bin_dir = self.root / "fake-agy-bin"
@@ -887,6 +919,11 @@ EOF
         state_status, snapshot = self.get_json("/api/state")
         self.assertEqual(state_status, 200)
         self.assertEqual([q["harness"] for q in snapshot["quota"]], ["antigravity"])
+
+
+def pwd_name():
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_name
 
 
 if __name__ == "__main__":

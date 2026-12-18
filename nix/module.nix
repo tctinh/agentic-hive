@@ -183,6 +183,9 @@ in
         # Dashboard-launched Codex tools initialize V8 and need executable
         # memory; denying it crashes codex-code-mode-host with SIGTRAP.
         MemoryDenyWriteExecute = false;
+        # Members live in a tmux server this service starts; a restart
+        # must stop only the dashboard.
+        KillMode = "process";
         SystemCallArchitectures = "native";
         Restart = "on-failure";
         RestartSec = 2;

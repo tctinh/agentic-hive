@@ -240,6 +240,24 @@ def read_ws_frame(sock):
     return opcode, bytes(data)
 
 
+HOST_SHELL_SESSION = "beekeeper-shell"
+
+
+def host_shell_command(actor, cwd):
+    """The dashboard host shell lives in its own tmux session, so it outlives
+    a closed tab, a dropped phone connection or a dashboard restart. One
+    session per named Beekeeper keeps identities apart; names stay outside
+    the hive-* member namespace."""
+    name = HOST_SHELL_SESSION
+    env = ["env", "-u", "HIVE_MEMBER", "TERM=xterm-256color"]
+    if actor:
+        name = f"{HOST_SHELL_SESSION}-{re.sub(r'[^A-Za-z0-9_-]', '_', actor)}"
+        env += [f"HIVE_MEMBER={actor}", f"HIVE_ROOT={HIVE_ROOT}"]
+    shell = shutil.which("bash") or "/bin/bash"
+    command = tmux_cmd("new-session", "-A", "-s", name, "-c", cwd, *env, shell, "-l")
+    return command, f"={name}"
+
+
 class TerminalBridge:
     def __init__(self, command, mode, sock, session_name=None, cwd=None, actor=None):
         self.command = command
@@ -1107,10 +1125,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, "websocket upgrade required\n", "text/plain")
             return
         qs = parse_qs(url.query)
+        host_shell = False
         if url.path == "/ws/shell":
             mode = "steer"
+            host_shell = True
             session_name = None
-            command = [shutil.which("bash") or "/bin/bash", "-l"]
+            command = None
             cwd = str(HIVE_ROOT / "projects")
         else:
             member = qs.get("member", [""])[0]
@@ -1145,6 +1165,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         actor = browser_beekeeper(self.headers)
+        if host_shell:
+            command, session_name = host_shell_command(actor["member"] if actor["named"] else None, cwd)
         bridge = TerminalBridge(command, mode, self.request, session_name, cwd, actor=actor["member"] if actor["named"] else None)
         bridge.start()
         try:

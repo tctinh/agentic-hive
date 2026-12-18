@@ -50,8 +50,17 @@ post_upgrade() {
   _claude_hooks merge
   _legacy_install
   # Running member sessions keep going; they pick up the new CLI on their
-  # next hook. Restart the dashboard so it serves the new version.
-  systemctl try-restart hive-web.service >/dev/null 2>&1 || true
+  # next hook. Restart the dashboard so it serves the new version, but only
+  # once systemd has loaded the unit that stops hive-web alone: members run
+  # in the tmux server it started, and the old unit's restart killed them.
+  # Pacman reloads units after this scriptlet, so reload here first.
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ $(systemctl show -p KillMode --value hive-web.service 2>/dev/null) == process ]]; then
+    systemctl try-restart hive-web.service >/dev/null 2>&1 || true
+  elif systemctl is-active --quiet hive-web.service 2>/dev/null; then
+    echo "  hive-web was not restarted: restarting it would stop running members."
+    echo "  Run 'systemctl daemon-reload' and restart it when no member is working."
+  fi
 }
 
 pre_remove() {

@@ -174,7 +174,7 @@ def native_receipt(record, cache, codex_home):
     return None
 
 
-def claude_native_receipt(record, claude_home):
+def claude_native_receipt(record, claude_home, window=64 * 1024 * 1024):
     """Recover a receipt from an exact persisted Claude Code user turn.
 
     Searches only <claude_home>/projects/*/<session_id>.jsonl and requires an
@@ -215,7 +215,7 @@ def claude_native_receipt(record, claude_home):
             with path.open("rb") as stream:
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
                     end = len(data)
-                    start = max(0, end - 64 * 1024 * 1024)
+                    start = max(0, end - window) if window else 0
                     for _ in range(80 if ids else 20000):
                         offset = data.rfind(ids[0].encode(), start, end) if ids else data.rfind(b"\n", start, max(start, end - 1)) + 1
                         if offset < 0:
@@ -266,14 +266,14 @@ def claude_native_receipt(record, claude_home):
     return None
 
 
-def harness_native_receipt(record, path, telemetry):
+def harness_native_receipt(record, path, telemetry, window=64 * 1024 * 1024):
     harness = telemetry.get("harness") if isinstance(telemetry, dict) else None
     if harness == "codex":
         return native_receipt(record, load(path / "quota-cache.json"),
             os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
     if harness == "claude":
         return claude_native_receipt(record,
-            os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
+            os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")), window)
     return None
 
 
@@ -396,6 +396,21 @@ def delivery_status(root, member):
     if record and stable and not confirmed:
         proof = harness_native_receipt(record, path, telemetry)
         confirmed = proof_acknowledges(record, proof, session)
+    rebound_from = None
+    bound = record.get("session_id") if record else None
+    if (record and not stable and isinstance(session, str) and session.strip() and record.get("stage") != "acknowledged"
+            and isinstance(bound, str) and bound.strip() and bound != session):
+        # The journal was bound to a session that was not the member's own (a
+        # stray harness that inherited HIVE_MEMBER wrote telemetry at send time).
+        # Only an exact persisted receipt in the member's current session can
+        # rebind it; anything less stays inspection-required.
+        rebound = dict(record, session_id=session)
+        # Rare and one-off: search the whole transcript, since a long-lived
+        # session can push the stuck turn far past the usual recent window.
+        native = harness_native_receipt(rebound, path, telemetry, window=None)
+        if proof_acknowledges(rebound, native, session):
+            proof, confirmed, rebound_from = native, True, record.get("session_id")
+            record = rebound
     received = load(path / "delivery.json").get("request_receipts", [])
     pending = load(path / "pending-wake.json")
     closure = closed_journal_proof(root, member, record) if record and record.get("stage") != "acknowledged" else None
@@ -404,7 +419,7 @@ def delivery_status(root, member):
         "active_journal_empty": active_empty,
         "pending_ids": pending.get("ids", []), "attempted": pending.get("attempted", False),
         "last_outcome": load(path / "delivery-outcome.json"),
-        "submission_proven": confirmed, "native_proof": proof,
+        "submission_proven": confirmed, "native_proof": proof, "rebound_from": rebound_from,
         "closure_proof": closure, "retirement_candidate": bool(closure and not retired),
         "hook_handoff": bool(record.get("ids") and all(id in received for id in record["ids"])),
         "status": "no-journal" if not record else "retired" if retired else "submission-proven" if confirmed else "inspection-required",
@@ -438,12 +453,16 @@ def reconcile_delivery(root, member, *, run=subprocess.run, compatible=False):
     if record.get("stage") != "acknowledged":
         # Persist the proof and original before changing the active stage.
         report["audit"] = audit_record(path, "reconcile-submission", record,
+            rebound_from=report.get("rebound_from"),
             proof=report["native_proof"] or load(path / "journal-prompt-receipt.json"),
             hook_receipt=load(path / "last-submitted-prompt.json"),
             legacy_receipt=(path / "last-submitted-prompt").read_text() if (path / "last-submitted-prompt").exists() else None)
         if report["native_proof"]:
             atomic(path / "journal-prompt-receipt.json", report["native_proof"])
-        atomic(path / "prompt-delivery.json", dict(record, stage="acknowledged"))
+        acknowledged = dict(record, stage="acknowledged")
+        if report.get("rebound_from"):
+            acknowledged["rebound_from"] = report["rebound_from"]
+        atomic(path / "prompt-delivery.json", acknowledged)
     return report
 
 
@@ -497,6 +516,46 @@ def boxed_composer(rows, cursor):
     return parts
 
 
+def omp_composer(rows, cursor, *, owned=False, expected=None):
+    """omp's composer: a bottom rule "╰─" carries the first draft line and
+    "   "-indented rows carry its wrapped or pasted continuations. The cursor
+    sits on the draft's last row, which may be a continuation below the corner.
+    """
+    start = cursor
+    if not rows[start].startswith("╰─"):
+        while start > 0 and cursor - start < 128:
+            prev = rows[start - 1]
+            if prev.startswith("╰─"):
+                start -= 1
+                break
+            if prev.startswith("   ") or (owned and not prev):
+                start -= 1
+            else:
+                return None
+        if not rows[start].startswith("╰─"):
+            return None
+    body = rows[start][2:]
+    if not body.strip() or re.fullmatch(r"[ \u00a0]*⇧⇥ to change thinking effort[ \u00a0]*", body):
+        parts = [""]
+    else:
+        parts = [body[1:] if body.startswith(" ") else body]
+    for row in rows[start + 1:cursor + 1]:
+        parts.append(row[3:] if row.startswith("   ") else "")
+    # Text below an edited cursor also belongs to this draft.
+    footer = trailing_footer(rows, cursor)
+    for index, row in enumerate(rows[cursor + 1:], cursor + 1):
+        if index == footer and (empty(parts) or
+            (owned and ((expected is not None and matches(parts, expected)) or collapsed(parts)))):
+            break
+        if row.startswith("   "):
+            parts.append(row[3:])
+        elif not row and owned:
+            parts.append("")
+        else:
+            break
+    return parts
+
+
 def composer(rows, cursor, *, owned=False, expected=None):
     """Read only the cursor's contiguous composer, bounded by non-input rows.
 
@@ -511,6 +570,11 @@ def composer(rows, cursor, *, owned=False, expected=None):
     # Antigravity's empty composer is a bare ">" once trailing space is trimmed.
     if rows[cursor].rstrip() == ">" and cursor + 1 < len(rows) and rows[cursor + 1].startswith("─"):
         return [""]
+    # omp's composer is a bottom rule; the cursor may sit on any of its rows.
+    if rows[cursor].startswith("╰─") or rows[cursor].startswith("   "):
+        parts = omp_composer(rows, cursor, owned=owned, expected=expected)
+        if parts is not None:
+            return parts
     # A native resume selector uses the same arrow as the input box. It is a
     # dialog, never a place to paste a prompt or confirm a directory choice.
     if (re.match(r"^[›❯][ \u00a0][1-4]\. (?:Use|Always use) (?:session|current) directory", rows[cursor])
@@ -580,6 +644,7 @@ PLACEHOLDERS = (
     r"Ask Codex to do anything",
     r'Ask anything… ".*"',  # OpenCode
     r"(?:Auto|Plan|Accept-edits) mode: [^\n]*\(shift\+tab to cycle\)",  # Antigravity
+    r"⇧⇥ to change thinking effort",  # omp
 )
 
 

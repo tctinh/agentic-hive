@@ -311,6 +311,56 @@ class DeliveryReconciliation(unittest.TestCase):
         self.assertEqual(report["status"], "submission-proven")
         self.assertEqual(load(self.state / "prompt-delivery.json")["stage"], "acknowledged")
 
+    def _claude_transcript(self, session, text=None):
+        claude_home = self.root / "claude-home"
+        transcript = claude_home / f"projects/-srv-hive-projects/{session}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        filler = json.dumps({"type": "assistant", "sessionId": session, "message": {"content": "x" * 200}}) + "\n"
+        transcript.write_text(json.dumps({
+            "type": "user", "sessionId": session, "timestamp": "2026-11-24T01:35:25.928Z",
+            "message": {"role": "user", "content": text or self.text},
+        }) + "\n" + filler * 50)
+        return claude_home
+
+    def test_journal_bound_to_a_stray_session_rebinds_on_exact_proof(self):
+        # A stray harness that inherited HIVE_MEMBER wrote telemetry at send
+        # time, so the journal names its session; the paste landed in the
+        # member's own session, which telemetry names now.
+        atomic(self.telemetry, {"session_id": "real-sid", "status": "idle", "harness": "claude"})
+        record = self.retained(session="stray-sid")
+        record["stage"] = "accepted"
+        atomic(self.state / "prompt-delivery.json", record)
+        claude_home = self._claude_transcript("real-sid")
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(claude_home)):
+            report = prompt.reconcile_delivery(self.root, "bob")
+        self.assertEqual(report["status"], "submission-proven")
+        self.assertEqual(report["rebound_from"], "stray-sid")
+        journal = load(self.state / "prompt-delivery.json")
+        self.assertEqual((journal["stage"], journal["session_id"], journal["rebound_from"]), ("acknowledged", "real-sid", "stray-sid"))
+        audit = load(Path(report["audit"]))
+        self.assertEqual((audit["rebound_from"], audit["journal"]["session_id"]), ("stray-sid", "real-sid"))
+
+    def test_journal_bound_to_a_stray_session_stays_without_proof(self):
+        atomic(self.telemetry, {"session_id": "real-sid", "status": "idle", "harness": "claude"})
+        record = self.retained(session="stray-sid")
+        record["stage"] = "accepted"
+        atomic(self.state / "prompt-delivery.json", record)
+        for session, text in (("stray-sid", None), ("real-sid", "HIVE messages\n[hive-message id=first]\nSomething else.")):
+            with self.subTest(session=session):
+                claude_home = self._claude_transcript(session, text)
+                with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(claude_home)):
+                    report = prompt.reconcile_delivery(self.root, "bob")
+                self.assertEqual(report["status"], "inspection-required")
+                self.assertIsNone(report["rebound_from"])
+                self.assertEqual(load(self.state / "prompt-delivery.json"), record)
+
+    def test_whole_transcript_search_reaches_past_the_recent_window(self):
+        record = self.retained(session="real-sid")
+        record["stage"] = "accepted"
+        claude_home = self._claude_transcript("real-sid")
+        self.assertIsNone(prompt.claude_native_receipt(record, claude_home, window=4096))
+        self.assertEqual(prompt.claude_native_receipt(record, claude_home, window=None)["event"], "NativeUserMessage")
+
     def test_claude_hook_status_lifecycle(self):
         env = dict(os.environ, HIVE_ROOT=str(self.root), HIVE_MEMBER="bob", HIVE_SHARE=str(SOURCE / "share"), HIVE_QUIET_MINUTES="0")
         def fire(event, payload):

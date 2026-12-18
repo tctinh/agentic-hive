@@ -555,6 +555,11 @@ PostToolUse, Stop and SessionEnd, all served by `hive-hook`.
   context by appending it to the submitted prompt or to a completed tool
   result, and it ignores subagent sessions. A conversation ID is assigned at
   launch so a woken member can receive a prompt at once. `--session` resumes it.
+- **omp** (`oh-my-pi`) loads the extension `share/omp/agentic-hive` with `-e`.
+  The extension persists Room context by appending it to the submitted prompt
+  or to a completed tool result, and it ignores subagent sessions. A session
+  ID is assigned at launch so a woken member can receive a prompt at once;
+  `--session-id` reopens it.
 - **Antigravity** (`agy`) loads the plugin `share/antigravity/agentic-hive`
   through `~/.gemini/config/plugins.json`. Its SessionStart and PreInvocation
   hooks inject context as system messages, and the member instructions arrive
@@ -571,8 +576,8 @@ you pass one after `--` to `hive-launch`.
 ## Current scope
 
 Hive targets systemd Linux and supports a portable installer, an Arch `-git`
-package, and a NixOS module, and includes Claude Code, Codex, OpenCode and
-Antigravity launch and hook adapters. Stronger sandbox levels remain planned. The design stays small: members plan
+package, and a NixOS module, and includes Claude Code, Codex, OpenCode, omp
+and Antigravity launch and hook adapters. Stronger sandbox levels remain planned. The design stays small: members plan
 naturally, preserve useful reasoning when it will save future work, and use the
 Room for shared awareness.
 
@@ -594,8 +599,9 @@ Code Mode session resumes only with it on. Set
 | [bin/hive](bin/hive) | Room, claims, observation, and knowledge CLI. |
 | [bin/hive-member](bin/hive-member) | Member lifecycle and prompt delivery. |
 | [bin/hive-launch](bin/hive-launch) | Persistent `tmux` sessions. |
-| [bin/hive-hook](bin/hive-hook) | Claude Code, Codex, OpenCode and Antigravity event adapters. |
+| [bin/hive-hook](bin/hive-hook) | Claude Code, Codex, OpenCode, omp and Antigravity event adapters. |
 | [share/opencode](share/opencode) | OpenCode server plugin. |
+| [share/omp](share/omp) | omp (`oh-my-pi`) extension. |
 | [share/antigravity](share/antigravity) | Antigravity (`agy`) plugin and hooks. |
 | [packaging/arch](packaging/arch) | AUR `agentic-hive-git` package. |
 | [bin/hive-web](bin/hive-web) | Browser dashboard server. |

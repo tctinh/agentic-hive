@@ -87,6 +87,11 @@ OPTIONS = {
         "--mode": ("mode", r"accept-edits|auto|plan"),
         "--agent": ("agent", r"[A-Za-z0-9_.-]{1,64}"),
     },
+    "omp": {
+        "--model": ("model", r"[A-Za-z0-9_./:-]{1,128}"),
+        "--thinking": ("thinking", r"off|minimal|low|medium|high|xhigh|max|persistent|auto"),
+        "--approval-mode": ("approval_mode", r"always-ask|always-ask-cached|write|yolo"),
+    },
 }
 
 

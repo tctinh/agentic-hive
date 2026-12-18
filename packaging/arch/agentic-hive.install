@@ -41,7 +41,7 @@ post_install() {
      sudo systemctl enable --now hive-web.service     # dashboard on http://127.0.0.1:8080/
    Log out and back in for the group change. Sign in to the harnesses as hive:
      sudo -u hive -i claude | codex login | opencode auth | agy
-   Start members with: hive-launch <name> [claude|codex|opencode|antigravity] [dir]
+   Start members with: hive-launch <name> [claude|codex|opencode|omp|antigravity] [dir]
 EOF
 }
 

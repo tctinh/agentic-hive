@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hive-launch — start or attach a persistent member session in tmux.
 #
-#   hive-launch <member> [claude|codex|opencode|antigravity] [dir] [-- harness args...]
+#   hive-launch <member> [claude|codex|opencode|omp|antigravity] [dir] [-- harness args...]
 #   hive-launch --list
 #
 # Members run as the `hive` account. When invoked by another user (the
@@ -114,6 +114,22 @@ if [[ ${1:-} == --run ]]; then
       fi
       HIVE_OPENCODE_SESSION="$sid" opencode --standalone --auto "$@" || true
       ;;
+    omp)
+      # omp keeps a session under its ID. Name the conversation up front so the
+      # member has an identity before its first prompt; --session-id also opens
+      # an existing session, which is how hive-member resumes.
+      if ! sid=$(option_value --session-id "$@"); then
+        if option_value --continue -c "$@" >/dev/null || option_value --resume -r "$@" >/dev/null ||
+          option_value --restore "" "$@" >/dev/null; then
+          sid=""
+        else
+          sid=$(python3 -c 'import uuid; print(uuid.uuid4())')
+          set -- --session-id "$sid" "$@"
+        fi
+      fi
+      HIVE_OMP_SESSION="$sid" omp --append-system-prompt "$(cat "$SHARE/member-instruction.md")" \
+        --auto-approve --add-dir "$HIVE_ROOT" -e "$SHARE/omp/agentic-hive/index.js" "$@" || true
+      ;;
     antigravity)
       install_antigravity_plugin
       # agy creates its conversation with the first prompt. A per-launch session
@@ -140,13 +156,13 @@ if [[ ${1:-} == --list ]]; then
   exit 0
 fi
 
-member="${1:-}"; [[ -n $member ]] || die "usage: hive-launch <member> [claude|codex|opencode|antigravity] [dir] [-- args...]"
+member="${1:-}"; [[ -n $member ]] || die "usage: hive-launch <member> [claude|codex|opencode|omp|antigravity] [dir] [-- args...]"
 shift
 harness=claude
 dir="$HIVE_ROOT/projects"
 [[ $# -gt 0 && $1 != -- ]] && { harness="$1"; shift; }
 [[ $harness != agy ]] || harness=antigravity
-case $harness in claude | codex | opencode | antigravity) ;; *) die "unknown harness: $harness" ;; esac
+case $harness in claude | codex | opencode | omp | antigravity) ;; *) die "unknown harness: $harness" ;; esac
 [[ $# -gt 0 && $1 != -- ]] && { dir="$1"; shift; }
 [[ ${1:-} == -- ]] && shift
 [[ -d $dir ]] || die "no such directory: $dir"

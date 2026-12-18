@@ -187,6 +187,7 @@ cmd_wake() (
       # cwd differs; that selector cannot receive a Hive prompt.
       codex) args+=(resume "$sid" --cd "$dir") ;;
       opencode) args+=(--session "$sid") ;;
+      omp) args+=(--session-id "$sid") ;;
       antigravity) args+=(--conversation "$sid") ;;
     esac
     say "waking $m ($harness in $dir), resuming conversation $sid"

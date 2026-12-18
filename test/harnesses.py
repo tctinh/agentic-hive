@@ -1,4 +1,4 @@
-"""OpenCode and Antigravity adapters: composers, hook translation, config merges."""
+"""OpenCode, Antigravity and omp adapters: composers, hook translation, config merges."""
 import json
 import os
 from pathlib import Path
@@ -72,6 +72,54 @@ class AntigravityComposer(unittest.TestCase):
         parts = prompt.composer(rows, 2)
         self.assertTrue(prompt.matches(parts, "[hive-message id=a1]\nline two"))
         self.assertFalse(prompt.empty(parts))
+
+
+class OmpComposer(unittest.TestCase):
+    MODEL = " π > ◒ Qwen4 (Local) > 🗑 /tmp ▶──5%──╎────┃────262K─"
+
+    def screen(self, *draft, hint=False):
+        rows = [self.MODEL]
+        if hint or not draft:
+            rows.append("╰─" + " " * 30 + "⇧⇥ to change thinking effort")
+        else:
+            first, *rest = draft
+            rows.append("╰─ " + first)
+            rows += ["   " + line if line else "" for line in rest]
+        return rows
+
+    def test_empty_hint_is_empty(self):
+        parts = prompt.composer(self.screen(hint=True), 1)
+        self.assertEqual(parts, [""])
+        self.assertTrue(prompt.empty(parts))
+
+    def test_working_empty_composer_is_empty(self):
+        rows = [self.MODEL, "╰─"]
+        self.assertTrue(prompt.empty(prompt.composer(rows, 1)))
+
+    def test_single_line_draft(self):
+        parts = prompt.composer(self.screen("[hive-message id=a1]"), 1)
+        self.assertFalse(prompt.empty(parts))
+        self.assertTrue(prompt.matches(parts, "[hive-message id=a1]"))
+
+    def test_multiline_cursor_on_continuation(self):
+        rows = self.screen("[hive-message id=a1]", "line two", "line three")
+        parts = prompt.composer(rows, 3)
+        self.assertTrue(prompt.matches(parts, "[hive-message id=a1]\nline two\nline three"))
+
+    def test_blank_line_in_draft(self):
+        rows = self.screen("alpha", "", "beta")
+        parts = prompt.composer(rows, 3, owned=True)
+        self.assertTrue(prompt.matches(parts, "alpha\n\nbeta"))
+
+    def test_soft_wrap_matches(self):
+        long = "x" * 90
+        rows = [self.MODEL, "╰─ " + long[:40], "   " + long[40:]]
+        parts = prompt.composer(rows, 2)
+        self.assertTrue(prompt.matches(parts, long))
+
+    def test_indented_transcript_is_not_a_composer(self):
+        rows = ["tool output", "   indented note", self.MODEL, "╰─ tip"]
+        self.assertIsNone(prompt.composer(rows, 1))
 
 
 class Config(unittest.TestCase):
@@ -166,6 +214,22 @@ EOF
         saved = json.loads(quota_file.read_text())
         self.assertEqual([w["name"] for w in saved["windows"]], ["gemini 5h"])
         self.assertEqual([w["used_percent"] for w in saved["windows"]], [15.0])
+
+
+class OmpExtension(unittest.TestCase):
+    repo = Path(__file__).resolve().parent.parent
+
+    def test_launch_loads_the_extension_file(self):
+        # omp's -e imports a module file; a directory fails to load and omp
+        # silently starts without Hive.
+        launch = (self.repo / "bin/hive-launch").read_text()
+        self.assertIn('-e "$SHARE/omp/agentic-hive/index.js"', launch)
+        self.assertTrue((self.repo / "share/omp/agentic-hive/index.js").is_file())
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v node"], capture_output=True).returncode == 0, "node not installed")
+    def test_turn_lifecycle(self):
+        run = subprocess.run(["node", str(self.repo / "test/omp_extension.mjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

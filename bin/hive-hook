@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # hive-hook <harness> <event> — harness adapter for Agentic Hive
-# (claude, codex, opencode, antigravity).
+# (claude, codex, opencode, omp, antigravity).
 #
 # Installed as a lifecycle hook for SessionStart, UserPromptSubmit,
 # PostToolUse, Stop and SessionEnd. Reads the hook JSON on stdin. Claude Code
 # and Codex share the hookSpecificOutput.additionalContext output format; the
-# OpenCode plugin (share/opencode) speaks that format too. Antigravity's
-# native events and injectSteps output are translated below.
+# OpenCode plugin (share/opencode) and the omp extension (share/omp) speak
+# that format too. Antigravity's native events and injectSteps output are
+# translated below.
 #
 # Contract (SPEC §12): silent unless something new happened; never fails or
 # blocks the harness; does nothing at all when HIVE_MEMBER is unset.
@@ -152,6 +153,52 @@ telemetry() { # status
       }' >"$tmp" 2>/dev/null && chmod 0664 "$tmp" && mv -f "$tmp" "$tfile" || rm -f "$tmp"
 }
 
+# ------------------------------------------------------------ ownership
+# Only the member's own agent speaks for the member. Two kinds of hook call
+# reach this script with the member's HIVE_MEMBER but are not the member:
+#  - a subagent's tool calls (Claude Code marks them with agent_id). Counting
+#    them flips the member to working while its prompt is idle, and delivering
+#    Room context to them hands messages to a subagent the member never reads;
+#  - another harness process that inherited HIVE_MEMBER, e.g. a headless run
+#    started from the member's shell. Letting it write telemetry rebinds the
+#    member to a foreign session and strands its delivery journal.
+# The member's own agent is the outermost harness in its tmux pane
+# (hive-<member>, window 0, pane 0), as the dashboard sees it. When the pane
+# cannot be found (no tmux, tests), nothing is filtered.
+not_the_member() {
+  [[ -n $(field .agent_id) ]] && return 0
+  local pane pid p i comm
+  pane=$(timeout 1s tmux display-message -p -t "=hive-$m:0.0" '#{pane_pid}' 2>/dev/null) || return 1
+  [[ $pane =~ ^[0-9]+$ ]] || return 1
+  if [[ $harness == claude || $harness == omp ]]; then
+    # One process per agent: the hook's own parent harness is the agent. A
+    # harness that another one started directly sits right above it, and
+    # live_harness_pid would merge the two as one wrapped agent.
+    pid=$PPID
+    for i in 1 2 3 4 5 6; do
+      comm=$(cat "/proc/$pid/comm" 2>/dev/null) || return 1
+      [[ $comm == "$process_name"* || $comm == ".$process_name"* ]] && break
+      pid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || return 1
+      [[ $pid =~ ^[0-9]+$ && $pid -gt 1 ]] || return 1
+    done
+  else
+    pid=$(live_harness_pid)
+  fi
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  [[ $pid == "$pane" ]] && return 1
+  p=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || return 1
+  for i in $(seq 1 40); do
+    [[ $p =~ ^[0-9]+$ && $p -gt 1 ]] || return 0  # never reached the pane
+    comm=$(cat "/proc/$p/comm" 2>/dev/null) || return 0
+    if [[ $comm == "$process_name"* || $comm == ".$process_name"* || $comm == node* ]]; then
+      return 0                                     # nested inside another harness
+    fi
+    [[ $p == "$pane" ]] && return 1                # first harness below the pane
+    p=$(awk '/^PPid:/ {print $2}' "/proc/$p/status" 2>/dev/null) || return 0
+  done
+  return 0
+}
+
 # -------------------------------------------------------------- delivery
 
 # Confirm terminal submission without retaining prompt contents. Kept separate
@@ -159,11 +206,17 @@ telemetry() { # status
 record_prompt() {
   local tmp hash marker
   jq -e '.prompt | type == "string"' <<<"$input" >/dev/null 2>&1 || return 0
+  # jq 1.8 emits nothing (not an error) for an unmatched capture(), which
+  # would silently end the pipeline; the [0] // null guard keeps both
+  # jq generations on one exact-hash path.
   hash=$(jq -jr '
     .prompt
     | gsub("^\\s+|\\s+$"; "")
-    | (try capture("^<pasted_content id=\"(?<id>[A-Za-z0-9_-]+)\">\n(?<body>[\\s\\S]*)\n</pasted_content(?: id=\"(?<cid>[A-Za-z0-9_-]+)\")?>$") catch null) as $m
-    | if $m != null and ($m.cid == null or $m.cid == $m.id) then ($m.body | gsub("^\\s+|\\s+$"; "")) else . end
+    | . as $t
+    | ([ $t | (try capture("^<pasted_content id=\"(?<id>[A-Za-z0-9_-]+)\">\n(?<body>[\\s\\S]*)\n</pasted_content(?: id=\"(?<cid>[A-Za-z0-9_-]+)\")?>$") catch empty) ][0] // null) as $m
+    | if $m == null then $t
+      elif ($m.cid == null or $m.cid == $m.id) then ($m.body | gsub("^\\s+|\\s+$"; ""))
+      else $t end
   ' <<<"$input" | sha256sum | cut -d' ' -f1) || return 0
   tmp=$(mktemp "$nest/state/last-submitted-prompt.XXXXXX") || return 0
   marker="$(date +%s%N) $hash"
@@ -340,9 +393,10 @@ case $event in
       return 0
     fi
     # Claude Code fires SessionStart at startup/resume/clear while sitting idle
-    # at its prompt (Stop will not fire until a turn runs). Only mid-turn
-    # compaction remains working.
-    if [[ $harness == claude && $(field .source) != compact ]]; then
+    # at its prompt (Stop will not fire until a turn runs). omp's extension
+    # reports the same for every session load; only mid-turn compaction stays
+    # working.
+    if [[ $harness == omp || ($harness == claude && $(field .source) != compact) ]]; then
       telemetry idle
     else
       telemetry working
@@ -396,6 +450,11 @@ case $event in
 esac
 return 0
 }
+
+if not_the_member; then
+  [[ $harness == antigravity ]] && printf '{}\n'
+  exit 0
+fi
 
 if [[ $harness == antigravity ]]; then
   # Persist delivered context as system messages; always answer with JSON.

@@ -962,6 +962,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, p.read_bytes(), "text/css")
             else:
                 self._send(404, "not found\n", "text/plain")
+        elif path in ("/favicon.ico", "/static/favicon.ico", "/static/hive-icon.svg", "/static/apple-touch-icon.png"):
+            name = path.rsplit("/", 1)[1]
+            p = SHARE / name
+            if p.is_file():
+                self._send(200, p.read_bytes(), {"favicon.ico": "image/x-icon", "hive-icon.svg": "image/svg+xml", "apple-touch-icon.png": "image/png"}[name])
+            else:
+                self._send(404, "not found\n", "text/plain")
         elif path == "/healthz":
             self._send(200, "ok\n", "text/plain")
         else:

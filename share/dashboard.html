@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Hive</title>
+<link rel="icon" href="/static/hive-icon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/xterm.css">
 <style>
   :root {
@@ -26,6 +29,7 @@
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 18px; }
   h1 { margin: 0; font-size: 20px; letter-spacing: .02em; }
   h1 .hex { color: var(--accent); }
+  h1 .logo { width: 22px; height: 22px; vertical-align: -4px; border-radius: 5px; }
   .meta { color: var(--muted); font-size: 13px; }
   .meta b { color: var(--ink); font-weight: 600; }
   .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
@@ -136,7 +140,7 @@
   .term-dialog { position: relative; width: 95vw; max-width: 1200px; height: 90vh; height: 90dvh; background: var(--panel);
                  border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column;
                  box-shadow: 0 16px 48px rgba(0,0,0,0.5); overflow: hidden; }
-  @media (max-width: 640px) {
+  @media (max-width: 640px), (pointer: coarse) and (max-width: 1180px) {
     .term-dialog { position: fixed; inset: 0; width: 100vw; width: 100%; height: 100vh; height: 100dvh;
                    max-width: none; border-radius: 0; border: none; }
     .term-header { padding: 6px 10px; gap: 6px; }
@@ -172,6 +176,19 @@
   .term-steer-bar input:focus { outline: none; border-color: var(--accent); }
   .term-steer-bar button { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 16px; border-radius: 6px;
                            border: 1px solid var(--accent); background: var(--accent); color: #000; cursor: pointer; flex-shrink: 0; }
+  /* Keys a phone keyboard lacks. Shown on touch screens; never takes focus, so
+     the soft keyboard stays up. Scrolls sideways when the screen is narrow. */
+  .term-keys { display: none; gap: 6px; padding: 6px 8px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none;
+               border-top: 1px solid var(--line); background: var(--chip); -webkit-overflow-scrolling: touch; }
+  .term-keys::-webkit-scrollbar { display: none; }
+  @media (pointer: coarse) { .term-keys { display: flex; } }
+  .term-keys.show { display: flex; }
+  .term-keys button { flex: 0 0 auto; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 7px;
+                      border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+                      font: 600 14px var(--mono); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .term-keys button:active { background: var(--accent); color: #000; }
+  .term-keys button.latched { background: var(--accent); border-color: var(--accent); color: #000; }
+  .term-keys .sep { flex: 0 0 1px; background: var(--line); margin: 4px 2px; }
   .term-footer { padding: 4px 14px; font-size: 11px; font-family: var(--mono); color: var(--muted);
                  background: var(--chip); border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-shrink: 0; }
 
@@ -307,7 +324,7 @@
 </svg>
 <div class="wrap" id="app">
   <header>
-    <h1><span class="hex">⬡</span> Hive</h1>
+    <h1><img class="logo" src="/static/hive-icon.svg" alt="" width="22" height="22"> Hive</h1>
     <span class="meta"><span class="status-dot"></span><span id="host-name">…</span>
       · room generation <b id="gen">–</b> · updated <span id="updated">–</span>
       <span class="stale-msg">· connection lost, retrying</span></span>
@@ -456,6 +473,25 @@
       </div>
     </div>
     <div id="term-container" class="term-container"></div>
+    <div class="term-keys" id="term-keys" role="toolbar" aria-label="Terminal keys">
+      <button type="button" data-key="esc" title="Escape (interrupt in Claude Code / Codex)">Esc</button>
+      <button type="button" data-key="tab" title="Tab">Tab</button>
+      <button type="button" data-key="stab" title="Shift+Tab (switch mode)">⇧Tab</button>
+      <button type="button" data-mod="ctrl" title="Ctrl: applies to the next key you type">Ctrl</button>
+      <button type="button" data-mod="alt" title="Alt: applies to the next key you type">Alt</button>
+      <span class="sep"></span>
+      <button type="button" data-key="up" title="Up" aria-label="Up">↑</button>
+      <button type="button" data-key="down" title="Down" aria-label="Down">↓</button>
+      <button type="button" data-key="left" title="Left" aria-label="Left">←</button>
+      <button type="button" data-key="right" title="Right" aria-label="Right">→</button>
+      <span class="sep"></span>
+      <button type="button" data-key="ctrlc" title="Ctrl+C">^C</button>
+      <button type="button" data-key="enter" title="Enter" aria-label="Enter">⏎</button>
+      <button type="button" data-key="home" title="Home">Home</button>
+      <button type="button" data-key="end" title="End">End</button>
+      <button type="button" data-key="pgup" title="Page Up">PgUp</button>
+      <button type="button" data-key="pgdn" title="Page Down">PgDn</button>
+    </div>
     <div class="term-steer-bar">
       <input type="text" id="term-steer-input" placeholder="Send a prompt or shell command…" onkeydown="if(event.key==='Enter') sendTerminalLine();">
       <button onclick="sendTerminalLine()">Send</button>
@@ -1383,6 +1419,59 @@ let activeWs = null;
 let activeMember = null;
 let termFontSize = 13;
 let autoFit = true;
+let userSized = false;   // A-/A+ or Fit pressed: stop re-fitting on fold/unfold
+let termMods = { ctrl: false, alt: false };
+const TERM_KEYS = { esc: "\x1b", tab: "\t", stab: "\x1b[Z", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D",
+  ctrlc: "\x03", enter: "\r", home: "\x1b[H", end: "\x1b[F", pgup: "\x1b[5~", pgdn: "\x1b[6~" };
+const smallScreen = () => window.innerWidth < 640;
+
+function sendTermInput(data) {
+  if (activeWs && activeWs.readyState === WebSocket.OPEN) activeWs.send(JSON.stringify({ type: "input", data }));
+}
+
+// A latched Ctrl/Alt applies to the next key, from the key row or the phone keyboard.
+function applyTermMods(data) {
+  if (!termMods.ctrl && !termMods.alt) return data;
+  let out = data;
+  if (termMods.ctrl && data.length === 1) {
+    const c = data.toLowerCase();
+    if (c >= "a" && c <= "z") out = String.fromCharCode(c.charCodeAt(0) - 96);
+    else if (c === " " || c === "@") out = "\x00";
+    else if (c === "[") out = "\x1b";
+    else if (c === "\\") out = "\x1c";
+    else if (c === "]") out = "\x1d";
+  } else if (termMods.ctrl && /^\x1b\[[ABCD]$/.test(data)) {
+    out = "\x1b[1;5" + data.slice(-1);  // Ctrl+arrow: word jumps
+  }
+  if (termMods.alt) out = "\x1b" + out;
+  termMods = { ctrl: false, alt: false };
+  renderTermMods();
+  return out;
+}
+
+function renderTermMods() {
+  document.querySelectorAll("#term-keys [data-mod]").forEach(b => {
+    b.classList.toggle("latched", termMods[b.dataset.mod]);
+    b.setAttribute("aria-pressed", String(termMods[b.dataset.mod]));
+  });
+}
+
+{
+  const keys = $("term-keys");
+  // pointerdown + preventDefault keeps focus (and the soft keyboard) in the terminal.
+  keys.addEventListener("pointerdown", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    event.preventDefault();
+    if (button.dataset.mod) {
+      termMods[button.dataset.mod] = !termMods[button.dataset.mod];
+      renderTermMods();
+    } else if (button.dataset.key) {
+      sendTermInput(applyTermMods(TERM_KEYS[button.dataset.key]));
+    }
+  });
+  keys.addEventListener("click", event => event.preventDefault());
+}
 
 function getCellDimensions() {
   if (activeTerm && activeTerm._core && activeTerm._core._renderService && activeTerm._core._renderService.dimensions) {
@@ -1454,6 +1543,7 @@ function fitTerminal() {
 }
 
 function toggleFit() {
+  userSized = true;
   autoFit = !autoFit;
   const btn = $("term-btn-fit");
   if (btn) btn.classList.toggle("active", autoFit);
@@ -1465,6 +1555,7 @@ function toggleFit() {
 }
 
 function zoomTerminal(delta) {
+  userSized = true;
   autoFit = false;
   const btn = $("term-btn-fit");
   if (btn) btn.classList.remove("active");
@@ -1482,6 +1573,9 @@ function openTerminal(member) {
   $("term-steer-input").placeholder = member ? `Send a prompt as ${dashboardData?.viewer?.name || 'beekeeper'}…` : "Run a shell command…";
   $("term-steer-input").value = "";
 
+  userSized = false;
+  termMods = { ctrl: false, alt: false };
+  renderTermMods();
   autoFit = window.innerWidth < 640;
   const fitBtn = $("term-btn-fit");
   if (fitBtn) fitBtn.classList.toggle("active", autoFit);
@@ -1509,13 +1603,20 @@ function openTerminal(member) {
     });
     activeTerm.open($("term-container"));
 
-    activeTerm.onData(data => {
-      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-        activeWs.send(JSON.stringify({ type: 'input', data: data }));
-      }
-    });
+    activeTerm.onData(data => sendTermInput(applyTermMods(data)));
 
+    // Folding or unfolding (or rotating) crosses the phone breakpoint: pick the
+    // matching fit and font again, unless the size was set by hand.
+    let wasSmall = smallScreen();
     window.addEventListener('resize', () => {
+      const small = smallScreen();
+      if (small !== wasSmall && !userSized) {
+        autoFit = small;
+        $("term-btn-fit")?.classList.toggle("active", autoFit);
+        termFontSize = small ? 8 : 13;
+        if (activeTerm) activeTerm.options.fontSize = termFontSize;
+      }
+      wasSmall = small;
       setTimeout(fitTerminal, 60);
     });
   } else {

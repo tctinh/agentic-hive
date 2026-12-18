@@ -106,6 +106,23 @@ check "codex telemetry harness" test "$(jq -r .harness "$HIVE_ROOT/telemetry/mem
 # Hook is a no-op outside Hive.
 check "hook silent without member" test -z "$(HIVE_MEMBER= hive-hook claude PostToolUse <<<'{}')"
 
+# omp's extension adapter speaks the same hook protocol as Claude Code.
+hive join omp1 >/dev/null
+out=$(HIVE_MEMBER=omp1 hive-hook omp SessionStart <<<'{"cwd":"/tmp","session_id":"u-omp-1","source":"startup"}')
+check "omp session start emits header" grep -q 'member: omp1' <<<"$out"
+check "omp session start idles" test "$(jq -r .status "$HIVE_ROOT/telemetry/members/omp1.json")" = idle
+check "omp telemetry session id" test "$(jq -r .session_id "$HIVE_ROOT/telemetry/members/omp1.json")" = u-omp-1
+out=$(HIVE_MEMBER=omp1 hive-hook omp UserPromptSubmit <<<'{"cwd":"/tmp","session_id":"u-omp-1","prompt":"hello omp"}')
+check "omp prompt receipt hash" test "$(cut -d' ' -f2 "$HIVE_ROOT/members/omp1/state/last-submitted-prompt")" = "$(printf 'hello omp' | sha256sum | cut -d' ' -f1)"
+check "omp prompt receipt session" test "$(jq -r .session_id "$HIVE_ROOT/members/omp1/state/last-submitted-prompt.json")" = u-omp-1
+HIVE_MEMBER=bob hive say "omp news" >/dev/null
+out=$(HIVE_MEMBER=omp1 hive-hook omp PostToolUse <<<'{"cwd":"/tmp","session_id":"u-omp-1","tool_name":"bash"}')
+check "omp tool context delivered" grep -q 'omp news' <<<"$(jq -r .hookSpecificOutput.additionalContext <<<"$out")"
+check "omp telemetry harness" test "$(jq -r .harness "$HIVE_ROOT/telemetry/members/omp1.json")" = omp
+HIVE_MEMBER=omp1 hive-hook omp Stop <<<'{"cwd":"/tmp","session_id":"u-omp-1"}' >/dev/null
+check "omp stop idles" test "$(jq -r .status "$HIVE_ROOT/telemetry/members/omp1.json")" = idle
+check "omp hook silent without member" test -z "$(HIVE_MEMBER= hive-hook omp Stop <<<'{}')"
+
 hive observe >/dev/null
 check "room --last" test "$(hive room --last 3 | grep -c '^\[')" = 3
 

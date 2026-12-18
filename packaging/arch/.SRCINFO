@@ -27,6 +27,7 @@ pkgbase = agentic-hive-git
 	optdepends = claude-code: Claude Code member harness
 	optdepends = openai-codex: Codex member harness
 	optdepends = opencode: OpenCode member harness
+	optdepends = oh-my-pi-bin: omp member harness
 	optdepends = antigravity-cli: Antigravity (agy) member harness
 	provides = agentic-hive
 	conflicts = agentic-hive

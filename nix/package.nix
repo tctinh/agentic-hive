@@ -39,10 +39,11 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 -t $out/bin bin/hive bin/hive-hook bin/hive-launch bin/hive-dash bin/hive-web bin/hive-attach bin/hive-statusline bin/hive-member bin/hive-session
-    install -Dm644 -t $out/share/agentic-hive share/member-instruction.md share/dashboard.html share/xterm.js share/xterm.css share/hive_members.py share/hive_config.py share/hive_devlogs.py share/hive_runtime.py share/hive_messages.py share/hive_prompt.py share/hive_inspect.py
+    install -Dm644 -t $out/share/agentic-hive share/member-instruction.md share/dashboard.html share/xterm.js share/xterm.css share/hive-icon.svg share/favicon.ico share/apple-touch-icon.png share/hive_members.py share/hive_config.py share/hive_devlogs.py share/hive_runtime.py share/hive_messages.py share/hive_prompt.py share/hive_inspect.py
     install -Dm644 share/guidance/product-design.md $out/share/agentic-hive/guidance/product-design.md
     install -Dm644 share/guidance/devlogs.md $out/share/agentic-hive/guidance/devlogs.md
     install -Dm644 -t $out/share/agentic-hive/opencode/agentic-hive share/opencode/agentic-hive/index.js share/opencode/agentic-hive/package.json
+    install -Dm644 -t $out/share/agentic-hive/omp/agentic-hive share/omp/agentic-hive/index.js
     install -Dm644 -t $out/share/agentic-hive/antigravity/agentic-hive share/antigravity/agentic-hive/plugin.json share/antigravity/agentic-hive/hooks.json share/antigravity/agentic-hive/hook.sh
     patchShebangs $out/bin
     for f in $out/bin/*; do

@@ -31,6 +31,7 @@ optdepends=(
   'claude-code: Claude Code member harness'
   'openai-codex: Codex member harness'
   'opencode: OpenCode member harness'
+  'oh-my-pi-bin: omp member harness'
   'antigravity-cli: Antigravity (agy) member harness'
 )
 provides=("$_pkgname")

@@ -177,7 +177,8 @@ session="hive-$member"
 # A member gets the same commands wherever it is launched from: a login shell,
 # sudo or the dashboard service (whose PATH lacks the account's own bin
 # folders). Plugins such as claude-mem install their hook programs there, and
-# a hook that cannot be found fails on every prompt.
+# a hook that cannot be found fails on every prompt. tmux 3.8 runs the pane
+# with the client's PATH whatever -e says, so the command sets it too.
 member_path() {
   local p="$PATH" d
   for d in "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.cargo/bin" "$HOME/go/bin"; do
@@ -197,7 +198,7 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
     -e "HIVE_BIN_DIR=${HIVE_BIN_DIR:-}" \
     -e "HIVE_SHARE=$SHARE" \
     -e "PATH=$(member_path)" \
-    -- "$0" --run "$harness" "$@"
+    -- env "PATH=$(member_path)" "$0" --run "$harness" "$@"
   # The harness draws its own status line; tmux's would cost a row on a phone.
   tmux set-option -t "=$session:" status off 2>/dev/null || true
   echo "hive-launch: started $session ($harness in $dir)"

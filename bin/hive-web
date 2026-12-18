@@ -240,6 +240,21 @@ def read_ws_frame(sock):
     return opcode, bytes(data)
 
 
+WEB_MANIFEST = {
+    "name": "Agentic Hive",
+    "short_name": "Hive",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#151515",
+    "theme_color": "#151515",
+    "icons": [
+        {"src": "/static/hive-icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/hive-icon-512.png", "sizes": "512x512", "type": "image/png"},
+        {"src": "/static/hive-icon.svg", "sizes": "any", "type": "image/svg+xml"},
+    ],
+}
+
 HOST_SHELL_SESSION = "beekeeper-shell"
 
 
@@ -987,11 +1002,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, p.read_bytes(), "text/css")
             else:
                 self._send(404, "not found\n", "text/plain")
-        elif path in ("/favicon.ico", "/static/favicon.ico", "/static/hive-icon.svg", "/static/apple-touch-icon.png"):
+        elif path == "/manifest.webmanifest":
+            # Installed from the browser ("Add to Home screen"), the dashboard
+            # opens in its own window without the browser's tab and address bars.
+            self._send(200, json.dumps(WEB_MANIFEST), "application/manifest+json")
+        elif path in ("/favicon.ico", "/static/favicon.ico", "/static/hive-icon.svg", "/static/apple-touch-icon.png",
+                      "/static/hive-icon-192.png", "/static/hive-icon-512.png"):
             name = path.rsplit("/", 1)[1]
             p = SHARE / name
             if p.is_file():
-                self._send(200, p.read_bytes(), {"favicon.ico": "image/x-icon", "hive-icon.svg": "image/svg+xml", "apple-touch-icon.png": "image/png"}[name])
+                self._send(200, p.read_bytes(), "image/x-icon" if name.endswith(".ico") else
+                           "image/svg+xml" if name.endswith(".svg") else "image/png")
             else:
                 self._send(404, "not found\n", "text/plain")
         elif path == "/healthz":

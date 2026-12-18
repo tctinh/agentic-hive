@@ -143,13 +143,19 @@
   @media (max-width: 640px), (pointer: coarse) and (max-width: 1180px) {
     .term-dialog { position: fixed; inset: 0; width: 100vw; width: 100%; height: 100vh; height: 100dvh;
                    max-width: none; border-radius: 0; border: none; }
-    .term-header { padding: 6px 10px; gap: 6px; }
-    .term-title { font-size: 11.5px; }
-    .term-controls { gap: 4px; }
-    .term-zoom button { padding: 3px 6px; font-size: 11px; }
-    .term-steer-bar { padding: 6px 8px; gap: 6px; }
-    .term-steer-bar input { font-size: 12px; padding: 6px 8px; }
-    .term-steer-bar button { padding: 6px 12px; font-size: 12px; }
+    /* Every row of chrome is a row less of terminal: one slim title line,
+       no footer (its status shows as the title's tooltip). */
+    .term-dialog .term-header { padding: 2px 6px 2px 8px; gap: 6px; min-height: 0; }
+    .term-dialog .term-title { font-size: 11px; gap: 5px; min-width: 0; overflow: hidden; white-space: nowrap; }
+    .term-dialog .term-title .hex, .term-dialog .term-badge { display: none; }
+    .term-dialog #term-member-name { overflow: hidden; text-overflow: ellipsis; }
+    .term-dialog .term-controls { gap: 4px; }
+    .term-dialog .term-zoom button { padding: 2px 6px; font-size: 11px; }
+    .term-dialog .term-close { width: 24px; height: 24px; }
+    .term-dialog .term-container { padding: 2px 2px; }
+    .term-dialog .term-footer { display: none; }
+    .term-dialog .term-keys { gap: 4px; padding: 3px 4px; }
+    .term-dialog .term-keys button { height: 32px; min-width: 40px; padding: 0 8px; font-size: 13px; }
   }
   .term-header { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px;
                  border-bottom: 1px solid var(--line); background: var(--chip); flex-shrink: 0; }
@@ -165,17 +171,14 @@
   .term-zoom button.active { background: var(--accent); color: #000; font-weight: 700; }
   .term-close { background: none; border: 1px solid var(--line); border-radius: 5px; width: 28px; height: 28px;
                 display: flex; align-items: center; justify-content: center; cursor: pointer; color: var(--muted); margin-left: 2px; }
+  #term-member-name::before { content: "●"; margin-right: 5px; font-size: 9px; vertical-align: 1px; color: var(--muted); }
+  #term-member-name[data-state="connected"]::before { color: #3fb950; }
+  #term-member-name[data-state="down"]::before { color: #f85149; }
   .term-close:hover { color: var(--ink); border-color: var(--accent); }
   .term-container { flex: 1; min-height: 0; background: #0d0d0d; padding: 4px 6px;
                     overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; position: relative; }
   .term-container .xterm { height: 100%; width: max-content; min-width: 100%; }
   .term-container .xterm-viewport { overflow-y: auto !important; }
-  .term-steer-bar { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel); flex-shrink: 0; }
-  .term-steer-bar input { flex: 1; font-family: var(--mono); font-size: 13px; background: var(--chip);
-                          color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; min-width: 0; }
-  .term-steer-bar input:focus { outline: none; border-color: var(--accent); }
-  .term-steer-bar button { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 16px; border-radius: 6px;
-                           border: 1px solid var(--accent); background: var(--accent); color: #000; cursor: pointer; flex-shrink: 0; }
   /* Keys a phone keyboard lacks. Shown on touch screens; never takes focus, so
      the soft keyboard stays up. Scrolls sideways when the screen is narrow. */
   .term-keys { display: none; gap: 6px; padding: 6px 8px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none;
@@ -474,6 +477,8 @@
     </div>
     <div id="term-container" class="term-container"></div>
     <div class="term-keys" id="term-keys" role="toolbar" aria-label="Terminal keys">
+      <button type="button" data-kbd id="term-kbd" title="Show or hide the keyboard" aria-label="Keyboard"><svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="1" y="1" width="20" height="14" rx="2.5"/><path d="M5 5h.01M9 5h.01M13 5h.01M17 5h.01M5 8.5h.01M9 8.5h.01M13 8.5h.01M17 8.5h.01M7 12h8"/></svg></button>
+      <span class="sep"></span>
       <button type="button" data-key="esc" title="Escape (interrupt in Claude Code / Codex)">Esc</button>
       <button type="button" data-key="tab" title="Tab">Tab</button>
       <button type="button" data-key="stab" title="Shift+Tab (switch mode)">⇧Tab</button>
@@ -491,10 +496,6 @@
       <button type="button" data-key="end" title="End">End</button>
       <button type="button" data-key="pgup" title="Page Up">PgUp</button>
       <button type="button" data-key="pgdn" title="Page Down">PgDn</button>
-    </div>
-    <div class="term-steer-bar">
-      <input type="text" id="term-steer-input" placeholder="Send a prompt or shell command…" onkeydown="if(event.key==='Enter') sendTerminalLine();">
-      <button onclick="sendTerminalLine()">Send</button>
     </div>
     <div class="term-footer">
       <span id="term-status">Ready</span>
@@ -1468,7 +1469,9 @@ function renderTermMods() {
     const button = event.target.closest("button");
     if (!button) return;
     event.preventDefault();
-    if (button.dataset.mod) {
+    if (button.hasAttribute("data-kbd")) {
+      setSoftKeyboard(!softKeyboard);
+    } else if (button.dataset.mod) {
       termMods[button.dataset.mod] = !termMods[button.dataset.mod];
       renderTermMods();
     } else if (button.dataset.key) {
@@ -1476,6 +1479,21 @@ function renderTermMods() {
     }
   });
   keys.addEventListener("click", event => event.preventDefault());
+}
+
+// On touch screens a tap on the terminal does not raise the keyboard, so
+// scrolling and reading stay easy; the keyboard key shows or hides it. The terminal
+// keeps focus either way, so the key row and a hardware keyboard still type.
+let softKeyboard = false;
+function setSoftKeyboard(on) {
+  softKeyboard = on;
+  $("term-kbd")?.classList.toggle("latched", on);
+  const ta = activeTerm?.textarea;
+  if (!ta || !matchMedia("(pointer: coarse)").matches) return;
+  ta.setAttribute("inputmode", on ? "text" : "none");
+  // Android applies a new inputmode only when the field is focused again.
+  ta.blur();
+  setTimeout(() => activeTerm.focus(), 0);
 }
 
 function getCellDimensions() {
@@ -1571,12 +1589,17 @@ function zoomTerminal(delta) {
   }
 }
 
+// The footer is hidden on phones; a dot by the name carries its state.
+function termState(state) {
+  const name = $("term-member-name");
+  name.dataset.state = state;
+  name.title = $("term-status").textContent;
+}
+
 function openTerminal(member) {
   activeMember = member;
   $("term-member-name").textContent = member ? memberName(member) : "Host shell (hive user)";
   $("term-badge").textContent = member ? "MEMBER" : "SHELL";
-  $("term-steer-input").placeholder = member ? `Send a prompt as ${dashboardData?.viewer?.name || 'beekeeper'}…` : "Run a shell command…";
-  $("term-steer-input").value = "";
 
   userSized = false;
   termMods = { ctrl: false, alt: false };
@@ -1636,7 +1659,7 @@ function openTerminal(member) {
   });
 
   connectTerminalWs();
-  activeTerm.focus();
+  setSoftKeyboard(false);
 }
 
 function connectTerminalWs() {
@@ -1649,7 +1672,7 @@ function connectTerminalWs() {
   const url = activeMember
     ? `${proto}//${window.location.host}/ws/terminal?member=${encodeURIComponent(activeMember)}&mode=steer`
     : `${proto}//${window.location.host}/ws/shell`;
-  $("term-status").textContent = `Connecting to ${target}…`;
+  $("term-status").textContent = `Connecting to ${target}…`; termState("connecting");
 
   const socket = new WebSocket(url);
   activeWs = socket;
@@ -1657,7 +1680,7 @@ function connectTerminalWs() {
 
   socket.onopen = () => {
     if (activeWs !== socket) return;
-    $("term-status").textContent = `Connected to ${target}`;
+    $("term-status").textContent = `Connected to ${target}`; termState("connected");
     fitTerminal();
   };
 
@@ -1677,11 +1700,11 @@ function connectTerminalWs() {
   };
 
   socket.onclose = () => {
-    if (activeWs === socket) $("term-status").textContent = `Disconnected from ${target}.`;
+    if (activeWs === socket) { $("term-status").textContent = `Disconnected from ${target}.`; termState("down"); }
   };
 
   socket.onerror = () => {
-    if (activeWs === socket) $("term-status").textContent = `Connection error to ${target}.`;
+    if (activeWs === socket) { $("term-status").textContent = `Connection error to ${target}.`; termState("down"); }
   };
 }
 
@@ -1692,34 +1715,6 @@ function closeTerminal() {
   }
   activeMember = null;
   $("term-modal").style.display = "none";
-}
-
-async function sendTerminalLine() {
-  const input = $("term-steer-input");
-  const prompt = input.value.trim();
-  if (!prompt) return;
-  if (!activeMember) {
-    if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
-    activeWs.send(JSON.stringify({type: "input", data: prompt + "\n"}));
-    input.value = "";
-    return;
-  }
-  try {
-    const res = await fetch("/api/steer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ member: activeMember, prompt: prompt })
-    });
-    const d = await res.json();
-    if (d.ok) {
-      input.value = "";
-      $("term-status").textContent = `Steer prompt sent to ${activeMember}`;
-    } else {
-      alert("Error: " + (d.error || "Failed to steer"));
-    }
-  } catch(err) {
-    alert("Steer request failed: " + err.message);
-  }
 }
 
 const initial = /*__INITIAL_STATE__*/null;

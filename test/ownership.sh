@@ -66,8 +66,22 @@ for _ in $(seq 1 100); do grep -q done "$out" 2>/dev/null && break; sleep 0.1; d
 check "a harness outside the member's pane writes nothing" test ! -e "$tele"
 check "and gets no member header" bash -c '! grep -q "member: alice" "$1"' _ "$out"
 
+# A helper Claude that inherited HIVE_MEMBER (a memory plugin's observer)
+# keeps its transcript under another directory's folder.
+launch="$HIVE_ROOT/members/alice/state/launch.json"
+mkdir -p "${launch%/*}"; [[ -f $launch ]] || echo '{}' >"$launch"
+jq '.dir = "/srv/work.d/proj"' "$launch" >"$launch.tmp" && mv "$launch.tmp" "$launch"
+reset; run_in_pane "$work/claude $work/a.sh" SessionEnd '{"cwd":"/home/x/.claude-mem/observer-sessions","session_id":"observer-1","transcript_path":"/home/x/.claude/projects/-home-x--claude-mem-observer-sessions/observer-1.jsonl"}'
+check "a Claude whose transcript belongs to another directory writes nothing" test ! -e "$tele"
+reset; run_in_pane "$work/claude $work/a.sh" PostToolUse '{"cwd":"/srv/work.d/proj","session_id":"main-2","tool_name":"Bash","transcript_path":"/home/x/.claude/projects/-srv-work-d-proj/main-2.jsonl"}'
+check "the member's own transcript folder is accepted" test "$(jq -r .session_id "$tele" 2>/dev/null)" = main-2
+
 reset; tmux -S "$sock" kill-session -t =hive-alice 2>/dev/null || true
-HIVE_MEMBER=alice hive-hook claude PostToolUse <<<'{"cwd":"/tmp","session_id":"main-1","tool_name":"Bash"}' >/dev/null
-check "without a member pane nothing is filtered" written working
+HIVE_MEMBER=alice hive-hook claude SessionEnd <<<'{"cwd":"/tmp","session_id":"dying-1"}' >/dev/null
+check "inside tmux, with the member's session gone, nothing is written" test ! -e "$tele"
+
+reset
+env -u TMUX HIVE_MEMBER=alice hive-hook claude PostToolUse <<<'{"cwd":"/tmp","session_id":"main-1","tool_name":"Bash"}' >/dev/null
+check "outside tmux nothing is filtered" written working
 
 printf '%d ownership checks passed\n' "$pass"

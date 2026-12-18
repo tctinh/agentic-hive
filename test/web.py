@@ -853,14 +853,14 @@ while True:
     def test_host_shell_is_a_tmux_session_that_survives_disconnect(self):
         tmp = tempfile.mkdtemp()
         env = {**os.environ, "TMUX_TMPDIR": tmp, "HIVE_USER": pwd_name()}
+        tmux = lambda *a: subprocess.run(["tmux", *a], env=env, capture_output=True, text=True)
         with patch.dict(os.environ, env):
             cmd, target = web.host_shell_command(None, tmp)
             named, named_target = web.host_shell_command("bee keeper", tmp)
         self.assertEqual(target, "=beekeeper-shell")
         self.assertEqual(named_target, "=beekeeper-shell-bee_keeper")
-        self.assertIn("HIVE_MEMBER=bee keeper", named)
+        self.assertIn("status off", tmux("show-options", "-t", target + ":", "status").stdout)
         self.assertFalse(target.startswith("=hive-"))
-        tmux = lambda *a: subprocess.run(["tmux", *a], env=env, capture_output=True, text=True)
         try:
             # First connection creates the session; the client then goes away.
             client = subprocess.Popen(["script", "-qfc", " ".join(map(repr, cmd)), "/dev/null"],

@@ -165,11 +165,44 @@ telemetry() { # status
 # The member's own agent is the outermost harness in its tmux pane
 # (hive-<member>, window 0, pane 0), as the dashboard sees it. When the pane
 # cannot be found (no tmux, tests), nothing is filtered.
+# The member's working directory, as wake/launch use it.
+member_dir() {
+  local d f="$HIVE_ROOT/members/$m/state"
+  d=$(jq -r '.workdir // empty' "$f/profile.json" 2>/dev/null) || d=""
+  [[ -n $d ]] || d=$(jq -r '.dir // empty' "$f/launch.json" 2>/dev/null) || d=""
+  printf '%s' "$d"
+}
+
+# Claude's per-directory transcript folder name: every character that is not
+# a letter or digit becomes '-'.
+claude_project_key() {
+  printf '%s' "${1//[^A-Za-z0-9]/-}"
+}
+
 not_the_member() {
   [[ -n $(field .agent_id) ]] && return 0
-  local pane pid p i comm
-  pane=$(timeout 1s tmux display-message -p -t "=hive-$m:0.0" '#{pane_pid}' 2>/dev/null) || return 1
-  [[ $pane =~ ^[0-9]+$ ]] || return 1
+  local pane pid p i comm transcript home
+  # Claude keeps a conversation's transcript in the folder for the directory
+  # it was started in. A helper Claude (a memory plugin's observer, a check-in
+  # run from /tmp) that inherited HIVE_MEMBER writes elsewhere; adopting its
+  # session would make the next wake resume the wrong conversation.
+  if [[ $harness == claude ]]; then
+    transcript=$(field .transcript_path)
+    home=$(member_dir)
+    if [[ -n $transcript && -n $home && ${transcript%/*} != */projects/"$(claude_project_key "$home")" ]]; then
+      return 0
+    fi
+  fi
+  # tmux fails when its server is gone and prints nothing (exit 0) when only
+  # the session is.
+  pane=$(timeout 1s tmux display-message -p -t "=hive-$m:0.0" '#{pane_pid}' 2>/dev/null) || pane=""
+  if [[ ! $pane =~ ^[0-9]+$ ]]; then
+    # Inside tmux with no pane for this member: the session is gone (a
+    # restart or deploy is tearing it down) and nothing here is the member.
+    # Its last events must not rebind identity. Outside tmux, stay open.
+    [[ -n ${TMUX:-} ]] && return 0
+    return 1
+  fi
   if [[ $harness == claude || $harness == omp ]]; then
     # One process per agent: the hook's own parent harness is the agent. A
     # harness that another one started directly sits right above it, and

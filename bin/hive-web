@@ -254,7 +254,11 @@ def host_shell_command(actor, cwd):
         name = f"{HOST_SHELL_SESSION}-{re.sub(r'[^A-Za-z0-9_-]', '_', actor)}"
         env += [f"HIVE_MEMBER={actor}", f"HIVE_ROOT={HIVE_ROOT}"]
     shell = shutil.which("bash") or "/bin/bash"
-    command = tmux_cmd("new-session", "-A", "-s", name, "-c", cwd, *env, shell, "-l")
+    if subprocess.run(tmux_cmd("has-session", "-t", f"={name}"), capture_output=True).returncode != 0:
+        subprocess.run(tmux_cmd("new-session", "-d", "-s", name, "-c", cwd, *env, shell, "-l"), capture_output=True)
+        # No status line: on a phone every row counts.
+        subprocess.run(tmux_cmd("set-option", "-t", f"={name}:", "status", "off"), capture_output=True)
+    command = tmux_cmd("attach-session", "-t", f"={name}")
     return command, f"={name}"
 
 
@@ -343,8 +347,11 @@ class TerminalBridge:
                                 set_winsize(self.master_fd, rows, cols)
                                 # When steering, also resize the tmux window so the agent CLI refits to the viewer
                                 if self.mode == "steer" and self.session_name:
-                                    subprocess.run(tmux_cmd("set-window-option", "-t", self.session_name, "window-size", "manual"), capture_output=True)
-                                    subprocess.run(tmux_cmd("resize-window", "-t", self.session_name, "-x", str(cols), "-y", str(rows)), capture_output=True)
+                                    # "=name:" is the exact session's current window; a
+                                    # bare "=name" is not found as a window target.
+                                    window = f"{self.session_name}:"
+                                    subprocess.run(tmux_cmd("set-window-option", "-t", window, "window-size", "manual"), capture_output=True)
+                                    subprocess.run(tmux_cmd("resize-window", "-t", window, "-x", str(cols), "-y", str(rows)), capture_output=True)
                             continue
                         elif msg.get("type") == "input":
                             if self.mode == "steer":

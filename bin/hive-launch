@@ -174,6 +174,19 @@ if resolved=$(hive _resolve "$member" 2>/dev/null); then member=$resolved; fi
 hive join "$member" >/dev/null
 session="hive-$member"
 
+# A member gets the same commands wherever it is launched from: a login shell,
+# sudo or the dashboard service (whose PATH lacks the account's own bin
+# folders). Plugins such as claude-mem install their hook programs there, and
+# a hook that cannot be found fails on every prompt.
+member_path() {
+  local p="$PATH" d
+  for d in "$HOME/.local/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/.cargo/bin" "$HOME/go/bin"; do
+    [[ -d $d && ":$p:" != *":$d:"* ]] && p="$d:$p"
+  done
+  [[ ":$p:" == *":$HIVE_ROOT/tools/bin:"* ]] || p="$p:$HIVE_ROOT/tools/bin"
+  printf '%s' "$p"
+}
+
 if ! tmux has-session -t "=$session" 2>/dev/null; then
   # Launch record: lets hive-member wake the member in the same place.
   python3 "$SHARE/hive_runtime.py" save-launch "$HIVE_ROOT/members/$member/state/launch.json" "$harness" "$dir" "$@"
@@ -183,8 +196,10 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
     -e "HIVE_USER=$HIVE_USER" \
     -e "HIVE_BIN_DIR=${HIVE_BIN_DIR:-}" \
     -e "HIVE_SHARE=$SHARE" \
-    -e "PATH=$PATH:$HIVE_ROOT/tools/bin" \
+    -e "PATH=$(member_path)" \
     -- "$0" --run "$harness" "$@"
+  # The harness draws its own status line; tmux's would cost a row on a phone.
+  tmux set-option -t "=$session:" status off 2>/dev/null || true
   echo "hive-launch: started $session ($harness in $dir)"
 fi
 

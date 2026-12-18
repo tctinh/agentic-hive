@@ -1613,6 +1613,7 @@ function termState(state) {
 }
 
 function openTerminal(member) {
+  if (!history.state?.terminal) history.pushState({ ...(history.state || {}), terminal: true }, "", location.href);
   activeMember = member;
   $("term-member-name").textContent = member ? memberName(member) : "Host shell (hive user)";
   $("term-badge").textContent = member ? "MEMBER" : "SHELL";
@@ -1724,7 +1725,18 @@ function connectTerminalWs() {
   };
 }
 
+// An open terminal is a history entry, so the phone's Back gesture closes it
+// instead of leaving the dashboard.
 function closeTerminal() {
+  if (history.state?.terminal) history.back();  // popstate hides it
+  else hideTerminal();
+}
+
+window.addEventListener("popstate", () => {
+  if (!history.state?.terminal && $("term-modal").style.display !== "none") hideTerminal();
+});
+
+function hideTerminal() {
   if (activeWs) {
     try { activeWs.close(); } catch(e) {}
     activeWs = null;

@@ -43,6 +43,16 @@ $HIVE_SHARE/guidance/product-design.md; read it only when pertinent. Detailed
 article formatting lives at $HIVE_SHARE/guidance/devlogs.md for useful or
 requested dev-logs. Ordinary completion evidence and a short handoff suffice.
 
+Projects: a member works on one project at a time, named in its Hive profile
+and shown in the HIVE hint (`hive project list`, `hive project switch <name>`
+to change, `hive project create <name> --purpose <text>` for a new one). A
+project's finished work is written up as dev logs under
+$HIVE_ROOT/artifacts/devlogs/<project>/<article>/index.md; `hive project devlogs
+[project]` lists them. Read the few relevant to your task before starting, and
+write one article when you complete a meaningful feature. Stay in your own
+project. Look into another one only when the Beekeeper sends you there or your
+brief lists it as related.
+
 Think of Hive as a village of independent residents, each with its own identity,
 conversation and work. Decide your approach within the owner's intent. Discover
 related work and collaborate when it helps; channels do not assign roles or work.

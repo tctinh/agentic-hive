@@ -42,6 +42,10 @@ usage:
   hive delegate done [--task-id ID] [summary]
   hive delegate retry|cancel <target>
   hive message <member> <message...>  (wake or prompt another member)
+  hive project list | show <name> | create <name> [--purpose <text>] [--dir <folder>]
+  hive project link <name> <other> [--remove]      (let <name> use <other>'s dev logs)
+  hive project switch <name> [member] [--use-dir]   (point a member at a project)
+  hive project devlogs [project] [--limit N]       (also: hive devlogs [project])
   hive knowledge search <query...>
 
 Member identity comes from $HIVE_MEMBER.
@@ -637,6 +641,8 @@ main() {
     message) cmd_message "$@" ;;
     messages) python3 "$MESSAGE_HELPER" "$@" ;;
     village) python3 "$MESSAGE_HELPER" discover "$@" ;;
+    project | projects) python3 "${MEMBER_HELPER%/*}/hive_projects.py" "$@" ;;
+    devlogs) python3 "${MEMBER_HELPER%/*}/hive_projects.py" devlogs "$@" ;;
     channel) python3 "$MESSAGE_HELPER" channel "$@" ;;
     knowledge) cmd_knowledge "$@" ;;
     # Used by harness adapters; not part of the agent-facing surface.

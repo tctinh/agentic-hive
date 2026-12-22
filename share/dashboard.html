@@ -184,6 +184,14 @@
   .term-container .xterm-viewport { overflow-y: auto !important; }
   /* Keys a phone keyboard lacks. Shown on touch screens; never takes focus, so
      the soft keyboard stays up. Scrolls sideways when the screen is narrow. */
+  .term-paste-sheet { flex-shrink: 0; padding: 8px; background: var(--panel); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+  .term-paste-sheet[hidden] { display: none; }
+  .term-paste-label { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+  .term-paste-sheet textarea { width: 100%; box-sizing: border-box; background: #0d0d0d; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: 14px var(--mono); resize: vertical; }
+  .term-paste-row { display: flex; gap: 8px; }
+  .term-paste-row button { flex: 1; height: 38px; border-radius: 7px; border: 1px solid var(--line); background: var(--chip); color: var(--ink); font-size: 14px; }
+  .term-paste-row button:first-child { background: var(--accent); color: #000; border-color: var(--accent); font-weight: 700; }
+  .term-container { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .term-keys { display: none; gap: 6px; padding: 6px 8px; overflow-x: auto; flex-shrink: 0; scrollbar-width: none;
                border-top: 1px solid var(--line); background: var(--chip); -webkit-overflow-scrolling: touch; }
   .term-keys::-webkit-scrollbar { display: none; }
@@ -271,6 +279,10 @@
   .profile-dialog p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   .profile-dialog label { display: block; font-size: 13px; margin: 14px 0 6px; }
   .profile-dialog input { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font: inherit; }
+  .workspace-pick select { border: 1px solid var(--accent); border-radius: 6px; padding: 4px 8px; background: var(--panel); color: var(--ink); font: 600 13px var(--mono); max-width: 46vw; }
+  .workspace-move { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 12px; font-size: 13px; }
+  .workspace-move[hidden] { display: none; }
+  .workspace-move select, .workspace-move button { border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; background: var(--panel); color: var(--ink); font: inherit; }
   .team-filter { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
   .team-filter select { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: var(--panel); color: var(--ink); font: inherit; }
   .team-tag { color: var(--accent); background: var(--chip); border: 0; border-radius: 4px; padding: 3px 6px; font: 12px var(--mono); cursor: pointer; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
@@ -331,6 +343,8 @@
 <div class="wrap" id="app">
   <header>
     <h1><img class="logo" src="/static/hive-icon.svg" alt="" width="22" height="22"> Hive</h1>
+    <label class="workspace-pick" for="workspace" title="A workspace is a project: its own agents, channels and dev logs">
+      <select id="workspace" onchange="chooseWorkspace(this.value)"><option value="">All workspaces</option></select></label>
     <span class="meta"><span class="status-dot"></span><span id="host-name">…</span>
       · room generation <b id="gen">–</b> · updated <span id="updated">–</span>
       <span class="stale-msg">· connection lost, retrying</span></span>
@@ -365,6 +379,12 @@
       <button data-member-tab="inactive">Offline / unknown <span id="inactive-count"></span></button>
     </nav>
     <label class="team-filter" for="team-filter">Team <select id="team-filter" onchange="showTeam(this.value)"><option value="">All members</option></select></label>
+    <div class="workspace-move" id="workspace-move" hidden>
+      <select id="workspace-move-member" aria-label="Agent to bring into this workspace"></select>
+      <button type="button" onclick="moveToWorkspace()">Move into workspace</button>
+      <button type="button" onclick="moveToWorkspace(true)" title="Take the chosen agent out of every workspace">Unassign</button>
+      <span class="feedback" id="workspace-feedback" role="status"></span>
+    </div>
     <div class="members" id="members"></div>
   </section>
   <section class="room-panel" id="room-panel">
@@ -408,7 +428,7 @@
   <div class="panel" id="panel-files" hidden>
     <section><h2>Project explorer</h2>
       <p class="file-intro">Open a project to explore its documents, source, screenshots, and artifacts.</p>
-      <nav class="tabs" aria-label="Explorer roots"><button data-folder="projects">Projects</button><button data-folder="artifacts">Shared artifacts</button><button data-folder="">Hive internals</button></nav>
+      <nav class="tabs" aria-label="Explorer roots"><span id="ws-folders"></span><button data-folder="projects">Projects</button><button data-folder="artifacts">Shared artifacts</button><button data-folder="">Hive internals</button></nav>
       <div class="file-browser">
       <div><div class="file-crumbs" id="file-crumbs"></div><div class="file-list" id="file-list"></div></div>
       <div class="file-preview" id="file-preview"><span class="empty">Choose a project, then a document or artifact. Text and images open here; other files can be downloaded.</span></div>
@@ -470,6 +490,10 @@
         <span class="term-badge steer" id="term-badge">TERMINAL</span>
       </div>
       <div class="term-controls">
+        <div class="term-zoom" title="Clipboard">
+          <button type="button" id="term-btn-copy" onpointerdown="event.preventDefault()" onclick="termCopy()" title="Copy the selected text (Ctrl+Shift+C, or Ctrl+C while text is selected). Apps that capture the mouse: hold Shift while dragging to select.">Copy</button>
+          <button type="button" id="term-btn-paste" onpointerdown="event.preventDefault()" onclick="termPaste()" title="Paste from the clipboard (Ctrl+V or Ctrl+Shift+V)">Paste</button>
+        </div>
         <div class="term-zoom" title="Font size & screen fitting">
           <button id="term-btn-fit" class="active" onclick="toggleFit()" title="Fit 80 cols to screen width">Fit</button>
           <button onclick="zoomTerminal(-1)" title="Smaller font">A-</button>
@@ -480,6 +504,14 @@
       </div>
     </div>
     <div id="term-container" class="term-container"></div>
+    <div id="term-paste-sheet" class="term-paste-sheet" hidden>
+      <div class="term-paste-label">Paste here (long-press, then Paste), then Send</div>
+      <textarea id="term-paste-text" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="term-paste-row">
+        <button type="button" onclick="termPasteSend()">Send to terminal</button>
+        <button type="button" onclick="termPasteClose()">Cancel</button>
+      </div>
+    </div>
     <div class="term-keys" id="term-keys" role="toolbar" aria-label="Terminal keys">
       <button type="button" data-kbd id="term-kbd" title="Show or hide the keyboard" aria-label="Keyboard"><svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="1" y="1" width="20" height="14" rx="2.5"/><path d="M5 5h.01M9 5h.01M13 5h.01M17 5h.01M5 8.5h.01M9 8.5h.01M13 8.5h.01M17 8.5h.01M7 12h8"/></svg></button>
       <span class="sep"></span>
@@ -580,7 +612,7 @@ function showTab(tab, updateHash = true) {
     $("panel-" + name).hidden = name !== tab;
     document.querySelector(`[data-tab="${name}"]`).classList.toggle("active", name === tab);
   }
-  if (tab === "files" && !filesLoaded) openFolder("projects");
+  if (tab === "files" && !filesLoaded) openFolder(workspaceFolder());
   if (tab !== "devlogs") $("devlog-article").querySelectorAll("video").forEach(video => video.pause());
 }
 
@@ -606,7 +638,8 @@ async function loadDevlogs(force = false) {
       const project = $("devlog-project").value;
       const projects = [...new Set(data.articles.map(post=>post.project))].sort();
       $("devlog-project").innerHTML = '<option value="">All projects</option>' + projects.map(name=>`<option value="${esc(name)}">${esc(name)}</option>`).join("");
-      $("devlog-project").value = projects.includes(project) ? project : "";
+      const wanted = project || currentWorkspace;
+      $("devlog-project").value = projects.includes(wanted) ? wanted : "";
       renderDevlogs();
     }
   } catch (error) {
@@ -615,12 +648,15 @@ async function loadDevlogs(force = false) {
 }
 function renderDevlogs() {
   if (!devlogData) return;
-  const query = $("devlog-search").value.toLowerCase().trim(), project = $("devlog-project").value;
+  // Inside a workspace only its own dev logs show; the project filter is for "All workspaces".
+  const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
+  $("devlog-project").hidden = !!ws;
+  const query = $("devlog-search").value.toLowerCase().trim(), project = ws || $("devlog-project").value;
   const posts = devlogData.articles.filter(post=>(!project || post.project===project) && (!query || [post.title,post.summary,post.author,post.project].join(" ").toLowerCase().includes(query)));
   $("devlog-count").textContent = `· ${posts.length}`;
   $("devlog-list").innerHTML = posts.length ? posts.map(post=>`<a class="devlog-card" href="#devlog=${encodeURIComponent(post.id)}">
     ${post.cover ? `<img src="${esc(post.cover)}" alt="${esc(post.title)}" loading="lazy">` : ""}
-    <div class="description"><div class="devlog-meta">${esc(devlogMeta(post))}</div><h3>${esc(post.title)}</h3><p>${esc(post.summary)}</p></div></a>`).join("") : `<p class="empty">${devlogData.articles.length ? "No articles match this search." : "No dev logs yet. Members can write a feature article with captures in shared artifacts/devlogs."}</p>`;
+    <div class="description"><div class="devlog-meta">${esc(devlogMeta(post))}</div><h3>${esc(post.title)}</h3><p>${esc(post.summary)}</p></div></a>`).join("") : `<p class="empty">${ws && !query ? `No dev logs in ${esc(ws)} yet. Agents write them to artifacts/devlogs/${esc(ws)}/.` : devlogData.articles.length ? "No articles match this search." : "No dev logs yet. Members can write a feature article with captures in shared artifacts/devlogs."}</p>`;
   $("devlog-status").textContent = devlogData.errors.length ? `${devlogData.errors.length} article(s) could not be read: ${devlogData.errors.map(item=>`${item.id}: ${item.error}`).join("; ")}` : "";
 }
 function showDevlogFeed() {
@@ -777,7 +813,10 @@ function showMemberTab(tab) {
   if (dashboardData) renderMembers(dashboardData.members);
 }
 
-function renderMembers(all) {
+function renderMembers(everyone) {
+  const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
+  const all = ws ? everyone.filter(m => m.project === ws) : everyone;
+  if (typeof renderWorkspaceMove === "function") renderWorkspaceMove(everyone);
   const teams=[...new Set(all.map(m=>m.team).filter(Boolean))].sort();
   if(currentTeam && !teams.includes(currentTeam))currentTeam='';
   const teamKey=JSON.stringify(teams);
@@ -972,7 +1011,9 @@ async function loadChannel(older = false) {
 
 function renderChannels(d) {
   const select = $("room-channel");
-  const channels = Object.entries(d.channels || {});
+  const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
+  const channels = Object.entries(d.channels || {}).filter(([name]) => !ws || name === "hive" || name === "dm"
+    || name === ws || name.startsWith(ws + "/"));
   const key = JSON.stringify(channels);
   if (select.dataset.key !== key) {
     select.innerHTML = '<option value="">All recent messages</option>' + channels.map(([name, ch]) =>
@@ -1090,6 +1131,86 @@ async function refreshQuota() {
   }
 }
 
+// Workspaces: one per project. Choosing one shows only that project's agents,
+// channels and dev logs; "All workspaces" shows everything, as before. The
+// choice is this browser's own. Nothing ties a project to another unless the
+// Beekeeper links it ("related").
+let currentWorkspace = "";
+try { currentWorkspace = localStorage.getItem("hive-workspace") || ""; } catch (_) {}
+function renderWorkspaces(d) {
+  const list = d.workspaces || [];
+  if (currentWorkspace && !list.some(w => w.name === currentWorkspace)) currentWorkspace = "";
+  const key = JSON.stringify(list.map(w => [w.name, w.members.length]));
+  const select = $("workspace");
+  if (select.dataset.key !== key) {
+    select.innerHTML = '<option value="">All workspaces</option>' + list.map(w =>
+      `<option value="${esc(w.name)}">${esc(w.name)} (${w.members.length})</option>`).join("") +
+      '<option value="__new">＋ New workspace…</option>';
+    select.dataset.key = key;
+  }
+  select.value = currentWorkspace;
+  renderWorkspaceFolders();
+}
+// The explorer starts in the workspace's own folder, with shortcuts to its builds
+// and dev-log files (those stay in artifacts/<kind>/<project>/, where links point).
+function workspaceFolder() {
+  const w = (dashboardData?.workspaces || []).find(x => x.name === currentWorkspace);
+  return w && w.folder ? `projects/${w.name}` : "projects";
+}
+function renderWorkspaceFolders() {
+  const box = $("ws-folders");
+  if (!box) return;
+  const w = (dashboardData?.workspaces || []).find(x => x.name === currentWorkspace);
+  box.innerHTML = w ? [w.folder ? [`projects/${w.name}`, `${w.name} folder`] : null,
+    [`artifacts/builds/${w.name}`, `${w.name} builds`], [`artifacts/devlogs/${w.name}`, `${w.name} dev-log files`]]
+    .filter(Boolean).map(([path, label]) => `<button data-folder="${esc(path)}">${esc(label)}</button>`).join("") : "";
+}
+function renderWorkspaceMove(everyone) {
+  const box = $("workspace-move");
+  box.hidden = !currentWorkspace;
+  if (!currentWorkspace) return;
+  const pick = $("workspace-move-member"), keep = pick.value;
+  pick.innerHTML = everyone.map(m => `<option value="${esc(m.member)}">${esc(m.name || m.member)}${m.project ? ` · ${esc(m.project)}` : " · unassigned"}</option>`).join("");
+  if (keep) pick.value = keep;
+}
+async function chooseWorkspace(name) {
+  if (name === "__new") return newWorkspace();
+  currentWorkspace = name;
+  try { localStorage.setItem("hive-workspace", name); } catch (_) {}
+  currentChannel = "";
+  if (devlogData) { $("devlog-project").value = name; renderDevlogs(); }
+  if (dashboardData) render(dashboardData);
+  if (filesLoaded) openFolder(workspaceFolder());
+}
+async function workspacePost(path, body) {
+  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  try { const state = await fetch("/api/state", {cache: "no-store"}); if (state.ok) render(await state.json()); } catch (_) {}
+  return data;
+}
+async function newWorkspace() {
+  $("workspace").value = currentWorkspace;
+  const name = (prompt("New workspace (project) name, lowercase, e.g. agent-bench:") || "").trim().toLowerCase();
+  if (!name) return;
+  const purpose = prompt("What is it for? (optional)") || "";
+  const related = (prompt("Related workspaces whose dev logs its agents may read, comma-separated (optional, e.g. debter):") || "")
+    .split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  try {
+    await workspacePost("/api/workspace", {name, purpose, related});
+    chooseWorkspace(name);
+  } catch (error) { alert(`Could not create workspace: ${error.message}`); }
+}
+async function moveToWorkspace(unassign) {
+  const member = $("workspace-move-member").value;
+  if (!member) return;
+  $("workspace-feedback").textContent = "…";
+  try {
+    await workspacePost("/api/workspace-member", {member, project: unassign ? "" : currentWorkspace});
+    $("workspace-feedback").textContent = unassign ? `${member} unassigned` : `${member} moved here; a running agent sees it at its next prompt`;
+  } catch (error) { $("workspace-feedback").textContent = error.message; }
+}
+
 function render(d) {
   dashboardData = d;
   $('identity-button').textContent=d.viewer?.named ? `Beekeeper: ${d.viewer.name} · Change` : 'Set your name';
@@ -1098,6 +1219,7 @@ function render(d) {
   $("gen").textContent = d.generation;
   $("updated").textContent = new Date(d.now).toLocaleTimeString();
   renderAttention(d);
+  renderWorkspaces(d);
 
   $("cpu").textContent = h.cpu_percent == null ? "–" : h.cpu_percent + "%"; bar("cpu-bar", h.cpu_percent || 0);
   $("cpu-temp").textContent = h.cpu_temp == null ? "–" : h.cpu_temp.toFixed(0) + "°C"; bar("cpu-temp-bar", h.cpu_temp || 0);
@@ -1668,6 +1790,7 @@ function openTerminal(member) {
       fontSize: termFontSize,
       lineHeight: 1.25,
       scrollback: 3000,
+      macOptionClickForcesSelection: true,
       theme: {
         background: '#0d0d0d',
         foreground: '#e6e6e6',
@@ -1677,6 +1800,28 @@ function openTerminal(member) {
     activeTerm.open($("term-container"));
 
     activeTerm.onData(data => sendTermInput(applyTermMods(data)));
+
+    // Copy and paste keys. Ctrl+C with text selected copies (with none it is
+    // still the interrupt); Ctrl+Shift+C always copies. Ctrl/Cmd+V and
+    // Ctrl+Shift+V are left to the browser's own paste event, which xterm turns
+    // into a bracketed paste and which also works over plain http.
+    activeTerm.attachCustomKeyEventHandler(ev => {
+      if (ev.type !== "keydown" || ev.altKey || !(ev.ctrlKey || ev.metaKey)) return true;
+      const k = ev.key.toLowerCase();
+      if (k === "c" && (ev.shiftKey || ev.metaKey || activeTerm.hasSelection())) {
+        if (activeTerm.hasSelection()) termCopy();
+        ev.preventDefault();
+        return false;
+      }
+      if (k === "v") return false;  // native paste event does the work
+      return true;
+    });
+    initTouchSelect();
+    initClipboardBridge();
+    // Selecting with the mouse copies, as in most terminals.
+    $("term-container").addEventListener("mouseup", () => {
+      setTimeout(() => { if (activeTerm && activeTerm.hasSelection()) termCopy(true); }, 0);
+    });
 
     // Folding or unfolding (or rotating) crosses the phone breakpoint: pick the
     // matching fit and font again, unless the size was set by hand.
@@ -1705,6 +1850,141 @@ function openTerminal(member) {
 
   connectTerminalWs();
   setSoftKeyboard(false);
+}
+
+// Copy the terminal's selection. The legacy fallback in copyText() takes
+// focus, so give it back to the terminal afterwards.
+async function termCopy(quiet) {
+  if (!activeTerm) return;
+  let text = activeTerm.getSelection();
+  if (!text && !quiet && termClip.last) text = termClip.last;   // what tmux or the app copied
+  if (!text) {
+    if (!quiet) $("term-status").textContent = "Nothing selected. In tmux just drag (it copies here); otherwise hold Shift and drag, or long-press on a phone";
+    return;
+  }
+  try {
+    await copyText(text);
+    $("term-status").textContent = `Copied ${text.length} character${text.length === 1 ? "" : "s"}`;
+  } catch (error) {
+    $("term-status").textContent = `Could not copy: ${error.message}`;
+  }
+  activeTerm.focus();
+}
+
+// Paste from the clipboard button. Reading the clipboard needs https and
+// permission; elsewhere the browser's own paste (Ctrl+V) still works.
+async function termPaste() {
+  if (!activeTerm) return;
+  try {
+    if (!(navigator.clipboard && navigator.clipboard.readText && window.isSecureContext)) throw new Error("blocked");
+    const text = await navigator.clipboard.readText();
+    if (text) activeTerm.paste(text);  // bracketed when the app asked for it
+    activeTerm.focus();
+  } catch (error) {
+    // Plain http (or a refused permission): use a box the phone's own
+    // long-press Paste works in, then send its text to the terminal.
+    termPasteOpen();
+  }
+}
+function termPasteOpen() {
+  $("term-paste-sheet").hidden = false;
+  const ta = $("term-paste-text"); ta.value = ""; ta.focus();
+  setTimeout(fitTerminal, 60);
+}
+function termPasteClose() {
+  $("term-paste-sheet").hidden = true;
+  setTimeout(() => { fitTerminal(); activeTerm && activeTerm.focus(); }, 60);
+}
+function termPasteSend() {
+  const text = $("term-paste-text").value;
+  if (text && activeTerm) activeTerm.paste(text);
+  termPasteClose();
+}
+
+// tmux (and apps like Claude Code or vim) copy by sending an OSC 52 escape to
+// the terminal, which on the server side would otherwise go nowhere. Catch it
+// and put the text on the clipboard of the device showing this page. A browser
+// only allows that shortly after a tap or key, so if it refuses, keep the text
+// and copy it on the next tap or key.
+const termClip = { last: "", pending: "" };
+function initClipboardBridge() {
+  activeTerm.parser.registerOscHandler(52, data => {
+    const i = data.indexOf(";");
+    const payload = i >= 0 ? data.slice(i + 1) : data;
+    if (!payload || payload === "?") return true;            // a read request: never answer
+    let text = "";
+    try {
+      const bin = atob(payload.replace(/\s/g, ""));
+      text = new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+    } catch (e) { return true; }
+    if (!text) return true;
+    termClip.last = text;
+    copyText(text).then(
+      () => { termClip.pending = ""; $("term-status").textContent = `Copied ${text.length} characters to this device`; },
+      () => { termClip.pending = text; $("term-status").textContent = "Copied in tmux: tap or press a key to copy it to this device"; });
+    return true;
+  });
+  const flush = () => {
+    if (!termClip.pending) return;
+    const text = termClip.pending; termClip.pending = "";
+    copyText(text).then(
+      () => { $("term-status").textContent = `Copied ${text.length} characters to this device`; },
+      () => { termClip.pending = text; });
+  };
+  for (const ev of ["pointerup", "keydown", "touchend"]) $("term-modal").addEventListener(ev, flush, true);
+}
+
+// Touch selection (xterm.js has none): long-press selects the word under the
+// finger, dragging extends it, lifting copies. A normal swipe still scrolls and
+// a tap clears the selection.
+function initTouchSelect() {
+  const box = $("term-container");
+  let timer = null, selecting = false, moved = false, sx = 0, sy = 0, anchor = null;
+  const cellAt = (x, y) => {
+    const scr = activeTerm.element.querySelector(".xterm-screen");
+    const r = scr.getBoundingClientRect();
+    const col = Math.max(0, Math.min(activeTerm.cols - 1, Math.floor((x - r.left) / (r.width / activeTerm.cols))));
+    const row = Math.max(0, Math.min(activeTerm.rows - 1, Math.floor((y - r.top) / (r.height / activeTerm.rows))));
+    return { col, row: row + activeTerm.buffer.active.viewportY };
+  };
+  const extend = pt => {
+    let a = anchor.start, b = anchor.end;                   // the word first pressed
+    const before = pt.row < a.row || (pt.row === a.row && pt.col < a.col);
+    const from = before ? pt : a, to = before ? b : pt;
+    const len = (to.row - from.row) * activeTerm.cols + (to.col - from.col) + 1;
+    activeTerm.select(from.col, from.row, Math.max(1, len));
+  };
+  box.addEventListener("touchstart", ev => {
+    clearTimeout(timer); selecting = false; moved = false;
+    if (ev.touches.length !== 1) return;
+    const t = ev.touches[0]; sx = t.clientX; sy = t.clientY;
+    timer = setTimeout(() => {
+      const pt = cellAt(sx, sy), line = activeTerm.buffer.active.getLine(pt.row);
+      const text = line ? line.translateToString(true) : "";
+      let a = pt.col, b = pt.col;
+      if (text[a] && /\S/.test(text[a])) { while (a > 0 && /\S/.test(text[a - 1])) a--; while (b < text.length - 1 && /\S/.test(text[b + 1])) b++; }
+      anchor = { start: { col: a, row: pt.row }, end: { col: b, row: pt.row } };
+      selecting = true;
+      activeTerm.select(a, pt.row, b - a + 1);
+      if (navigator.vibrate) navigator.vibrate(15);
+    }, 450);
+  }, { passive: true });
+  box.addEventListener("touchmove", ev => {
+    const t = ev.touches[0];
+    if (!selecting) {
+      if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) { moved = true; clearTimeout(timer); }
+      return;
+    }
+    if (ev.cancelable) ev.preventDefault();
+    extend(cellAt(t.clientX, t.clientY));
+  }, { passive: false });
+  const end = () => {
+    clearTimeout(timer);
+    if (selecting) { selecting = false; termCopy(); }        // lifted: copy it
+    else if (!moved && activeTerm.hasSelection()) activeTerm.clearSelection();  // a tap
+  };
+  box.addEventListener("touchend", end);
+  box.addEventListener("touchcancel", () => { clearTimeout(timer); selecting = false; });
 }
 
 function connectTerminalWs() {

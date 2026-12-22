@@ -11,7 +11,7 @@
 // it: appended to the submitted prompt, or to a completed tool result. Context
 // that arrives where neither is possible waits in the member's nest until the
 // next such point, so a delivered Room entry is never silently dropped.
-import { spawn } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
 import { appendFileSync, existsSync, readFileSync, renameSync } from "node:fs"
 import { join } from "node:path"
 
@@ -56,6 +56,35 @@ function hook(event, payload) {
     child.stdin.on("error", () => {})
     child.stdin.end(JSON.stringify({ hook_event_name: event, ...payload }))
   })
+}
+
+// The member's project and its dev logs. A local model has no way to guess where
+// they live, so say it once at session start and again whenever the Beekeeper
+// switches the member to another project (the profile file changes).
+function hiveCommand() {
+  const bin = process.env.HIVE_BIN_DIR
+  if (bin && existsSync(join(bin, "hive"))) return join(bin, "hive")
+  return "hive"
+}
+
+function projectBrief() {
+  return new Promise((resolve) => {
+    try {
+      execFile(hiveCommand(), ["project", "brief", member, "--limit", "6"], { env: process.env, timeout: 10_000 }, (error, out) =>
+        resolve(error ? "" : String(out).trim()),
+      )
+    } catch {
+      resolve("")
+    }
+  })
+}
+
+function profileProject() {
+  try {
+    return JSON.parse(readFileSync(join(root, "members", member, "state", "profile.json"), "utf8"))?.project || ""
+  } catch {
+    return ""
+  }
 }
 
 const pendingFile = () => join(root, "members", member, "state", "omp-pending-context")
@@ -104,12 +133,15 @@ export default function (pi) {
   const cwdOf = (ctx) => ctx?.cwd || process.cwd()
   let stopped = false
   let started = ""
+  let briefed = null
 
   const start = async (ctx, source, force = false) => {
     const sid = sessionId(ctx)
     if (!sid || (!force && sid === started)) return
     started = sid
     stash(await hook("SessionStart", { session_id: sid, cwd: cwdOf(ctx), source }))
+    briefed = profileProject()
+    stash(await projectBrief())
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -129,6 +161,13 @@ export default function (pi) {
     if (!main(ctx)) return
     stopped = false
     const prompt = typeof event.text === "string" ? event.text : ""
+    // A project switch from the dashboard or `hive project switch` reaches a
+    // running session here, on its next prompt.
+    const project = profileProject()
+    if (briefed !== null && project !== briefed) {
+      briefed = project
+      stash(await projectBrief())
+    }
     const fresh = await hook("UserPromptSubmit", { session_id: sessionId(ctx), cwd: cwdOf(ctx), prompt })
     const text = joined(takePending(), fresh)
     if (!text) return

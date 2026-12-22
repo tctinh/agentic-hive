@@ -329,18 +329,20 @@ session_header() {
 }
 
 profile_hint() {
-  local file="$nest/state/profile.json" marker="$nest/state/last-profile-context" value name team
+  local file="$nest/state/profile.json" marker="$nest/state/last-profile-context" value name team project
   [[ -f $file ]] || return 0
   local signature
   signature=$(stat -c '%i:%s:%Y:%Z' "$file" 2>/dev/null) || return 0
   [[ ${1:-0} == 1 || $(cat "$marker.signature" 2>/dev/null) != "$signature" ]] || return 0
   printf '%s\n' "$signature" >"$marker.signature" 2>/dev/null || true
-  value=$(jq -c '{name,team,workdir}' "$file" 2>/dev/null) || return 0
+  value=$(jq -c '{name,team,workdir,project}' "$file" 2>/dev/null) || return 0
   [[ ${1:-0} == 1 || $(cat "$marker" 2>/dev/null) != "$value" ]] || return 0
   name=$(jq -r '.name // empty' <<<"$value"); name=${name:-$m}
   team=$(jq -r '.team // empty' <<<"$value")
   printf 'HIVE member name: %s (session identity %s)' "$name" "$m"
   [[ -z $team ]] || printf '; team: @%s' "$team"
+  project=$(jq -r '.project // empty' <<<"$value")
+  [[ -z $project ]] || printf '; project: %s (dev logs in %s/artifacts/devlogs/%s/; `hive project devlogs`)' "$project" "$HIVE_ROOT" "$project"
   printf '. Channels route subscribed context; requests name recipients. Routine updates stay passive. Use hive for current name/team routing. Use your current project/worktree; a saved working folder takes effect on wake/restart.\n'
   printf '%s\n' "$value" >"$marker" 2>/dev/null || true
 }

@@ -62,6 +62,7 @@ import hive_devlogs
 import hive_messages
 import hive_inspect
 import hive_runtime
+import hive_projects
 from hive_runtime import lifecycle_state
 
 
@@ -526,6 +527,7 @@ def members(generation, now, room_entries):
             "member": name,
             "name": profile["name"],
             "team": profile["team"],
+            "project": profile.get("project"),
             "workdir": profile["workdir"] or launch.get("dir") or cwd or str(HIVE_ROOT / "projects"),
             "state": state,
             "running": live_pid is not None if panes is not None else None,
@@ -711,6 +713,7 @@ def state(viewer=None):
         "beekeepers": beekeeper_profiles(),
         "teams": {team: [m["member"] for m in ms if m["team"] == team] for team in sorted({m["team"] for m in ms if m["team"]})},
         "projects": cached_git_projects([m["cwd"] for m in ms]),
+        "workspaces": hive_projects.listing(HIVE_ROOT),
     }
 
 
@@ -1021,7 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "not found\n", "text/plain")
 
     def do_POST(self):
-        if self.path in ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile", "/api/quota/refresh"):
+        if self.path in ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile", "/api/quota/refresh", "/api/workspace", "/api/workspace-member"):
             if not self._same_origin():
                 self._send(403, json.dumps({"ok": False, "error": "cross-origin request denied"}), "application/json")
                 return
@@ -1046,6 +1049,30 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError(f"{key} must be text")
                     profile = hive_members.update(HIVE_ROOT, member, name=req.get("name"), team=req.get("team"), workdir=req.get("workdir"), project=req.get("project"))
                     self._send(200, json.dumps({"ok": True, "profile": profile}), "application/json")
+                    return
+                if self.path == "/api/workspace":
+                    # Create a workspace (project); optionally move members into it.
+                    name, purpose = req.get("name"), req.get("purpose", "")
+                    related = req.get("related", [])
+                    if not isinstance(name, str) or not isinstance(purpose, str) or not isinstance(related, list) \
+                            or not all(isinstance(r, str) for r in related):
+                        raise ValueError("name, purpose and related must be text")
+                    row = hive_projects.create(HIVE_ROOT, name, purpose, actor=actor_member,
+                                               related=[r for r in related if r.strip()])
+                    self._send(200, json.dumps({"ok": True, "workspace": row}), "application/json")
+                    return
+                if self.path == "/api/workspace-member":
+                    # Move an agent into a workspace, or out of every workspace with "".
+                    member, project = req.get("member"), req.get("project")
+                    if not isinstance(member, str) or not MEMBER_RE.fullmatch(member) or is_beekeeper(member):
+                        raise ValueError("known agent member required")
+                    if not isinstance(project, str):
+                        raise ValueError("project must be text")
+                    if project.strip():
+                        result = hive_projects.switch(HIVE_ROOT, member, project)
+                    else:
+                        result = hive_members.update(HIVE_ROOT, member, project="")
+                    self._send(200, json.dumps({"ok": True, "result": result}), "application/json")
                     return
                 if self.path == "/api/identity":
                     name = req.get("name")

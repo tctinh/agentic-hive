@@ -53,7 +53,7 @@
   section h2 .n { color: var(--ink); }
   .empty { color: var(--muted); font-style: italic; }
 
-  .members { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .members { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; }
   .m { border: 1px solid var(--line); border-left: 4px solid var(--never); border-radius: 8px; padding: 10px 12px; }
   .m.working { border-left-color: var(--working); }
   .m.idle { border-left-color: var(--idle); }
@@ -262,6 +262,41 @@
     border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
   .room-compose button.primary { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 700; margin-left: auto; }
   .room-compose .hint { color: var(--muted); font-size: 12px; }
+  .room-compose .target { color: var(--muted); font-size: 12px; }
+  .room-compose .target b { color: var(--accent); }
+  .room-tabs button span + span { color: var(--accent); font-weight: 700; }
+  .room-tabs button { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .room-tools label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .room-tools label[hidden] { display: none; }
+  .room-tools select { min-width: 0; max-width: 100%; }
+  /* Phones and a folded screen: the Room's parts share one row of equal tabs,
+     the picker and search take a full row each, and Send sits on its own. */
+  .room-compose .tools label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+  .room-compose .tools select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  @media (max-width: 640px), (max-height: 520px) {
+    /* A phone, a folded screen, or a phone on its side. The page itself
+       scrolls there, so the Room grows with its controls and the messages
+       keep most of the screen instead of being squeezed out. */
+    .room-panel { height: auto; min-height: 0; }
+    .room-scroll { flex: none; height: 62vh; height: 62dvh; min-height: 220px; }
+    body.room-expanded .room-panel { overflow-y: auto; }
+    body.room-expanded .room-scroll { flex: 1 1 auto; height: auto; }
+    .room-panel > .hint { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin: 0 0 8px; }
+    .room-tabs { gap: 4px; margin-bottom: 6px; }
+    .room-tabs button { flex: 1 1 auto; padding-left: 8px; padding-right: 8px; text-align: center; }
+    .room-tools { margin: 6px 0 !important; }
+    .room-tools label, .room-tools select { flex: 1 1 100%; }
+    .room-compose .tools label { flex: 1 1 100%; }
+    .room-compose .target { flex: 1 1 100%; }
+  }
+  /* Touch: finger-sized targets, and 16px text in fields so a phone does not
+     zoom the page when one takes focus. */
+  @media (pointer: coarse) {
+    .room-tabs button, .room-tools button, .room-tools select, .room-tools input,
+    .room-compose button, .room-compose select { min-height: 44px; }
+    .room-tools select, .room-tools input, .room-compose select, .room-compose textarea { font-size: 16px; }
+    .room-tabs button, .room-tools button, .room-compose button { touch-action: manipulation; }
+  }
   .room-compose .recipients { color: var(--muted); font-size: 12px; min-height: 18px; }
   .room-compose .recipients b { color: var(--accent); }
   .reply-draft { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; padding: 6px 8px;
@@ -279,6 +314,17 @@
   .profile-dialog p { color: var(--muted); font-size: 13px; line-height: 1.5; }
   .profile-dialog label { display: block; font-size: 13px; margin: 14px 0 6px; }
   .profile-dialog input { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font: inherit; }
+  /* The unlock prompt and the other small dialogs on a phone or a folded
+     screen: nearly full width, never taller than the visible screen (the
+     keyboard included), finger-sized controls, no zoom on focus. */
+  @media (max-width: 640px) {
+    .profile-dialog { width: calc(100vw - 24px); max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); padding: 16px; }
+    .profile-dialog b { overflow-wrap: anywhere; }
+  }
+  @media (pointer: coarse) {
+    .profile-dialog button, .profile-dialog input, .profile-dialog select, #token-button { min-height: 44px; touch-action: manipulation; }
+    .profile-dialog input, .profile-dialog select { font-size: 16px; }
+  }
   .workspace-pick select { border: 1px solid var(--accent); border-radius: 6px; padding: 4px 8px; background: var(--panel); color: var(--ink); font: 600 13px var(--mono); max-width: 46vw; }
   .workspace-move { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 12px; font-size: 13px; }
   .workspace-move[hidden] { display: none; }
@@ -391,11 +437,12 @@
   <section class="room-panel" id="room-panel">
     <div class="room-heading"><h2>Room <span class="n" id="r-count"></span></h2><button class="room-expand" id="room-expand" type="button" onclick="toggleRoomExpanded()" aria-label="Expand Room" aria-expanded="false">Expand</button></div>
     <nav class="member-tabs room-tabs" role="tablist" aria-label="Room views">
-      <button class="active" id="room-tab-all" role="tab" aria-selected="true" aria-controls="room-feed-panel" data-room-tab="all">All messages</button>
+      <button class="active" id="room-tab-project" role="tab" aria-selected="true" aria-controls="room-feed-panel" data-room-tab="project" title="The chosen workspace's own channel and its team channels"><span id="room-tab-project-label">Everything</span><span id="room-tab-project-new"></span></button>
+      <button id="room-tab-hive" role="tab" tabindex="-1" aria-selected="false" aria-controls="room-feed-panel" data-room-tab="hive" title="The chat every agent in the Hive follows"><span id="room-tab-hive-label">All Hive</span><span id="room-tab-hive-new"></span></button>
       <button id="room-tab-for-you" role="tab" tabindex="-1" aria-selected="false" aria-controls="room-attention" data-room-tab="for-you">For you <span id="for-you-count"></span></button>
     </nav>
-    <div class="tools" style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
-      <label>Channel <select id="room-channel" onchange="chooseChannel(this.value)"><option value="">All recent messages</option></select></label>
+    <div class="tools room-tools" style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+      <label id="room-channel-pick">Channel <select id="room-channel" onchange="chooseChannel(this.value)"><option value="">All recent messages</option></select></label>
       <input id="channel-search" type="search" maxlength="256" aria-label="Search conversations" placeholder="Search conversations…" style="min-width:120px;flex:1">
       <button type="button" onclick="searchChannels()">Search</button>
       <button type="button" id="channel-older" onclick="loadChannel(true)" hidden>Older</button>
@@ -403,7 +450,7 @@
     </div>
     <p class="hint" id="channel-purpose">Open conversations · choose what to read. Agents follow channels from the CLI.</p>
     <div class="attention" id="room-attention" role="tabpanel" aria-labelledby="room-tab-for-you" hidden></div>
-    <div class="room-scroll" id="room-feed-panel" role="tabpanel" aria-labelledby="room-tab-all"><div class="room" id="room" role="log" aria-label="Room messages" aria-live="off"></div>
+    <div class="room-scroll" id="room-feed-panel" role="tabpanel" aria-labelledby="room-tab-project"><div class="room" id="room" role="log" aria-label="Room messages" aria-live="off"></div>
       <button class="jump-latest" id="jump-latest" onclick="jumpToLatest()" hidden>↓ Latest messages</button></div>
     <div class="room-compose">
       <div class="reply-draft" id="reply-draft" hidden><span class="context" id="reply-context"></span><button type="button" onclick="cancelReply()" title="Cancel reply" aria-label="Cancel reply">×</button></div>
@@ -415,6 +462,7 @@
       <div class="recipients" id="room-recipients">Room only · mention a member to send them a prompt</div>
       <div class="tools">
         <label>Post as <select id="room-kind"><option value="">Auto: mentions request action</option><option value="info">Info: passive, even with mentions</option><option value="decision">Decision: passive</option><option value="request">Request: named recipients</option></select></label>
+        <span class="target" id="room-target"></span>
         <span class="hint">Enter to send · Shift+Enter for a new line</span>
         <button class="primary" id="room-send" onclick="sendRoomMessage()">Send</button>
       </div>
@@ -474,7 +522,7 @@
     <h2 id="token-title">Dashboard token</h2>
     <p>Reading needs no token. Terminals, messages and every other change need the secret kept on the Hive host. This browser remembers it.</p>
     <label for="token-value">Token</label>
-    <input id="token-value" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <input id="token-value" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
     <p>On the host, <b>sudo -u hive hive-web --print-token</b> prints it.</p>
     <div class="feedback" id="token-feedback" role="status"></div>
     <div class="action-row"><button id="token-save" type="submit">Unlock</button><button type="button" onclick="$('token-dialog').close()">Cancel</button></div>
@@ -692,7 +740,12 @@ let fileRequest = 0;
 let mentionCompletion = null;
 let mentionIndex = 0;
 let attentionKey = null;
-let currentRoomTab = "all";
+// The Room has two parts: "project" (the chosen workspace's channels) and
+// "hive" (the chat every agent follows). "for-you" is the third tab.
+let roomScope = "project";
+let currentRoomTab = "project";
+let roomSeen = {workspace: null, project: 0, hive: 0};
+let roomTargetShown = null;
 let mentionAlerts = false;
 try { mentionAlerts = localStorage.getItem("hive-mention-alerts") === "true"; } catch (_) {}
 
@@ -968,15 +1021,19 @@ function jumpToLatest() {
 }
 
 function showRoomTab(tab) {
+  const feed = tab !== "for-you";
   currentRoomTab = tab;
-  $("room-attention").hidden = tab !== "for-you";
-  $("room-feed-panel").hidden = tab !== "all";
+  $("room-attention").hidden = feed;
+  $("room-feed-panel").hidden = !feed;
+  if (feed) $("room-feed-panel").setAttribute("aria-labelledby", "room-tab-" + tab);
   document.querySelectorAll("[data-room-tab]").forEach(button => {
     const active = button.dataset.roomTab === tab;
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
     button.tabIndex = active ? 0 : -1;
   });
+  if (feed && tab !== roomScope) chooseRoomScope(tab);
+  else if (dashboardData) renderRoomScope(dashboardData);
 }
 
 function showAttention() {
@@ -1056,7 +1113,62 @@ async function markRoomDone(button) {
   } finally { button.disabled = false; }
 }
 
-function scopedRoom() { return Boolean(currentChannel || channelQuery); }
+// ---- The Room in two parts
+// "project": the chosen workspace's own channel and its team channels, where
+// its agents work. "hive": the chat every agent in the Hive follows, for a
+// question or news that matters beyond one project. With no workspace chosen,
+// the first part is every recent message.
+function roomChannel() { return roomScope === "hive" ? "hive" : currentChannel; }
+function roomProject() { return roomScope !== "hive" && !currentChannel && typeof currentWorkspace === "string" ? currentWorkspace : ""; }
+function scopedRoom() { return Boolean(roomChannel() || roomProject() || channelQuery); }
+// A new message goes to the conversation on screen.
+function postChannel() { return roomChannel() || roomProject() || "hive"; }
+// The project whose agents "@all" reaches from a channel; "" is the whole Hive.
+function channelProject(channel) {
+  const head = String(channel || "").split("/")[0];
+  if (["", "hive", "dm", "legacy"].includes(head)) return "";
+  return (dashboardData?.workspaces || []).some(w => w.name === head && (w.registered || w.members.length)) ? head : "";
+}
+function inRoomScope(scope, channel) {
+  if (scope === "hive") return channel === "hive";
+  const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
+  return !ws || channel === ws || String(channel || "").startsWith(ws + "/");
+}
+function chooseRoomScope(scope) {
+  roomScope = scope === "hive" ? "hive" : "project";
+  chooseChannel("");
+}
+// Traffic elsewhere does not reload the page on screen; a message in this
+// part of the Room does. A search, or a gap in the recent tail, reloads.
+function roomChanged(d) {
+  const recent = d.room || [];
+  if (channelGeneration === null || channelQuery || !recent.length || recent[0].gen > channelGeneration + 1) return true;
+  return recent.some(e => e.gen > channelGeneration && (roomChannel() ? e.channel === roomChannel() : inRoomScope("project", e.channel)));
+}
+// Tab names, what is new in the part that is not on screen, and where a new
+// message will go.
+function renderRoomScope(d) {
+  const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
+  const generation = d.generation || 0;
+  if (roomSeen.workspace !== ws) roomSeen = {workspace: ws, project: generation, hive: generation};
+  const feed = currentRoomTab !== "for-you";
+  if (feed) roomSeen[roomScope] = generation;
+  for (const [scope, label] of [["project", ws || "Everything"], ["hive", "All Hive"]]) {
+    const unseen = feed && scope === roomScope ? 0
+      : (d.room || []).filter(e => e.gen > roomSeen[scope] && inRoomScope(scope, e.channel)).length;
+    $("room-tab-" + scope + "-label").textContent = label;
+    $("room-tab-" + scope + "-new").textContent = unseen ? ` · ${unseen} new` : "";
+  }
+  updateRoomTarget();
+}
+function updateRoomTarget() {
+  const channel = replyTo?.channel || postChannel();
+  if (channel === roomTargetShown) return;
+  roomTargetShown = channel;
+  $("room-target").innerHTML = channel === "hive" ? "To <b>the whole Hive</b> · every agent sees it" : `To <b>${esc(channel)}</b>`;
+  $("room-message").placeholder = `Message ${channel === "hive" ? "the whole Hive" : channel}… Type @ to choose a member.`;
+  updateRecipients();
+}
 
 function chooseChannel(name) {
   currentChannel = name;
@@ -1079,7 +1191,8 @@ async function loadChannel(older = false) {
   const request = ++channelRequest;
   const generation = dashboardData?.generation;
   const params = new URLSearchParams({limit: "20", q: channelQuery});
-  if (currentChannel) params.set("channel", currentChannel);
+  if (roomChannel()) params.set("channel", roomChannel());
+  else if (roomProject()) params.set("project", roomProject());
   if (older && channelBefore) params.set("before", channelBefore);
   channelGeneration = generation;
   try {
@@ -1104,18 +1217,24 @@ async function loadChannel(older = false) {
 function renderChannels(d) {
   const select = $("room-channel");
   const ws = typeof currentWorkspace === "string" ? currentWorkspace : "";
-  const channels = Object.entries(d.channels || {}).filter(([name]) => !ws || name === "hive" || name === "dm"
+  // Inside a workspace the picker narrows to one of its channels; the whole-Hive chat has its own tab.
+  const channels = Object.entries(d.channels || {}).filter(([name]) => !ws || name === "dm"
     || name === ws || name.startsWith(ws + "/"));
-  const key = JSON.stringify(channels);
+  const key = JSON.stringify([ws, channels]);
   if (select.dataset.key !== key) {
-    select.innerHTML = '<option value="">All recent messages</option>' + channels.map(([name, ch]) =>
+    select.innerHTML = `<option value="">${ws ? `All of ${esc(ws)}` : "All recent messages"}</option>` + channels.map(([name, ch]) =>
       `<option value="${esc(name)}">${esc(name)}${ch.archived ? " (archived)" : ""}</option>`).join("");
     select.value = currentChannel;
     select.dataset.key = key;
   }
+  $("room-channel-pick").hidden = roomScope === "hive";
   const channel = d.channels?.[currentChannel];
-  $("channel-purpose").textContent = channel ? `${channel.purpose || currentChannel} · Curator: ${channel.lead || "none"}${channel.archived ? " · Archived" : " · Open to all Hive members"}` : "Open conversations · select a channel or search. Posting here uses hive unless replying elsewhere.";
-  if (scopedRoom() && !channelViewingOlder && channelGeneration !== d.generation) loadChannel();
+  $("channel-purpose").textContent = roomScope === "hive" ? "The whole Hive · every agent follows this chat. For a question or news beyond one project."
+    : channel ? `${channel.purpose || currentChannel} · Curator: ${channel.lead || "none"}${channel.archived ? " · Archived" : " · Open to all Hive members"}`
+    : ws ? `${ws} · this workspace's channel and team channels. Messages here stay in this workspace.`
+    : "Every recent message, from every workspace. Choose a workspace to see one project's channel.";
+  renderRoomScope(d);
+  if (scopedRoom() && !channelViewingOlder && channelGeneration !== d.generation && roomChanged(d)) loadChannel();
 }
 
 async function readFullMessage(id) {
@@ -1269,9 +1388,8 @@ async function chooseWorkspace(name) {
   if (name === "__new") return newWorkspace();
   currentWorkspace = name;
   try { localStorage.setItem("hive-workspace", name); } catch (_) {}
-  currentChannel = "";
   if (devlogData) { $("devlog-project").value = name; renderDevlogs(); }
-  if (dashboardData) render(dashboardData);
+  chooseChannel("");  // the Room shows this workspace's channel from its latest page
   if (filesLoaded) openFolder(workspaceFolder());
 }
 async function workspacePost(path, body) {
@@ -1401,7 +1519,14 @@ function updateRecipients() {
   const preview = $("room-recipients");
   if (["info", "decision"].includes($("room-kind").value)) preview.textContent = "Passive post · mentions do not wake agents";
   else if (unknown.length) preview.innerHTML = `<span class="feedback error">Unknown member: ${unknown.map(name => `@${esc(name)}`).join(", ")}</span>`;
-  else if (names.has("all")) preview.innerHTML = "Sending a prompt to <b>@all</b> members";
+  else if (names.has("all")) {
+    // In a project's channel "@all" is that project's agents; in the whole-Hive chat, everyone.
+    const project = channelProject(replyTo?.channel || postChannel());
+    const count = (dashboardData?.members || []).filter(m => !project || m.project === project).length;
+    preview.innerHTML = !project ? `Sending a prompt to <b>@all</b> · every agent in the Hive (${count})`
+      : count ? `Sending a prompt to <b>@all</b> · the ${count} agent${count === 1 ? "" : "s"} of ${esc(project)}`
+      : `No agents work in ${esc(project)} yet · Room only`;
+  }
   else if ([...names].some(name => !humans.has(name))) {
     const teams=teamGroups(),recipients=new Set();
     for(const name of names) { if(teams.has(name))teams.get(name).forEach(member=>recipients.add(member));else if(findMember(name))recipients.add(findMember(name).member); }
@@ -1479,7 +1604,9 @@ function startReply(gen) {
     const prefix = excerpt.slice(0, 480), boundary = prefix.lastIndexOf(" ");
     excerpt = (boundary > 320 ? prefix.slice(0, boundary) : prefix) + "…";
   }
-  replyTo = {gen: post.gen, member: post.member, excerpt, channel: post.channel === "dm" ? "hive" : post.channel};
+  // A reply stays in the conversation it answers; a direct or legacy message is answered in the one on screen.
+  replyTo = {gen: post.gen, member: post.member, excerpt, channel: ["dm", "legacy"].includes(post.channel || "legacy") ? postChannel() : post.channel};
+  updateRoomTarget();
   $("reply-resolution").hidden = true;
   $("resolve-request").checked = false;
   if (post.id) {
@@ -1502,6 +1629,7 @@ function startReply(gen) {
 
 function cancelReply() {
   replyTo = null;
+  updateRoomTarget();
   $("reply-draft").hidden = true;
   $("reply-resolution").hidden = true;
   $("resolve-request").checked = false;
@@ -1524,7 +1652,7 @@ async function sendRoomMessage() {
   feedback.classList.remove("error");
   feedback.textContent = "Posting…";
   try {
-    const payload = {message, channel: replyTo?.channel || currentChannel || "hive"};
+    const payload = {message, channel: replyTo?.channel || postChannel()};
     if ($("room-kind").value) payload.kind = $("room-kind").value;
     if (replyTo?.requestId && $("resolve-request").checked) {
       payload.kind = "decision";
@@ -1625,7 +1753,9 @@ document.addEventListener("keydown", e => {
   const tab = e.target.closest("[data-room-tab]");
   if (tab && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
     e.preventDefault();
-    const target = e.key === "Home" ? "all" : e.key === "End" ? "for-you" : currentRoomTab === "all" ? "for-you" : "all";
+    const order = ["project", "hive", "for-you"];
+    const target = e.key === "Home" ? order[0] : e.key === "End" ? order[2]
+      : order[(order.indexOf(currentRoomTab) + (e.key === "ArrowRight" ? 1 : 2)) % 3];
     showRoomTab(target);
     $("room-tab-" + target).focus();
     return;

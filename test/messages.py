@@ -97,10 +97,11 @@ class MessageTests(unittest.TestCase):
         self.assertIn("team only", bob["text"])
         self.assertNotIn(row["id"], (carol or {}).get("ids", []))
         self.assertEqual(messages.state(self.root, "carol")["cursor"], 1)
-        self.assertNotIn(
-            "debter",
-            messages.subscriptions(self.root, messages.registry(self.root), "bob"),
-        )
+        # A project's members follow the project channel as well as their team's;
+        # members of other projects do not.
+        subscribed = lambda member: messages.subscriptions(self.root, messages.registry(self.root), member)
+        self.assertEqual(subscribed("bob")["debter"]["source"], "project")
+        self.assertNotIn("debter", subscribed("carol"))
         messages.channel_edit(self.root, "beekeeper", "subscribe", "debter", member="bob")
         messages.channel_edit(self.root, "beekeeper", "subscribe", "debter", member="alice")
         row = self.post("shared interface", channel="debter", kind="decision")

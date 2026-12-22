@@ -68,6 +68,7 @@ def update(root, member, *, name=None, team=None, workdir=None, project=None):
         member = resolve(root, member)
         members = profiles(root)
         profile = next(row for row in members if row["member"] == member)
+        previous = profile.get("project")
         if name is not None:
             name = handle(name, "Name")
             if any(row["member"] != member and name in (row["member"], row["name"]) for row in members):
@@ -106,7 +107,8 @@ def update(root, member, *, name=None, team=None, workdir=None, project=None):
             if os.path.exists(temporary):
                 os.unlink(temporary)
         from hive_messages import sync_profile
-        sync_profile(root, member)
+        # Moving to another project, or out of every project, leaves the old one's channels.
+        sync_profile(root, member, left=previous)
         return profile
 
 

@@ -15,6 +15,7 @@ const fixtures = [{id:'first',gen:1,member:'alice',body:'First?',channel:'choice
 const context=vm.createContext({crypto: require("node:crypto").webcrypto,$, encodeURIComponent, replyTo:null, currentChannel:'choice',
   channelEntries:fixtures, dashboardData:{room:[],beekeeper_mentions:[]},
   showTab(){}, memberName:v=>v, myBeekeeper:()=> 'beekeeper', esc:v=>String(v),
+  postChannel:()=> 'choice', updateRoomTarget(){},  // the conversation on screen (test/dashboard_channels.js)
   mentionedNames:()=>new Set(['alice','bob']), insertMention(){}, hideMentionOptions(){},updateRecipients(){},render(){},
   fetch:(url,options)=> {
     if(url.startsWith('/api/messages')) return new Promise(resolve=>lookups.push({url,resolve}));
@@ -59,6 +60,7 @@ const respond=(lookup,id)=>lookup.resolve({ok:true,json:async()=>({id,kind:'requ
   failPost = true;
   await vm.runInContext('sendRoomMessage()',context);
   const retryID = posts.at(-1).client_id;
+  assert.equal(posts.at(-1).channel, 'choice');  // not a reply: it goes to the conversation on screen
   assert.match($('room-feedback').textContent, /may already be recorded/);
   await vm.runInContext('sendRoomMessage()',context);
   assert.equal(posts.at(-1).client_id, retryID);

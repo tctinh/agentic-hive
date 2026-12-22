@@ -343,7 +343,13 @@ profile_hint() {
   [[ -z $team ]] || printf '; team: @%s' "$team"
   project=$(jq -r '.project // empty' <<<"$value")
   [[ -z $project ]] || printf '; project: %s (dev logs in %s/artifacts/devlogs/%s/; `hive project devlogs`)' "$project" "$HIVE_ROOT" "$project"
-  printf '. Channels route subscribed context; requests name recipients. Routine updates stay passive. Use hive for current name/team routing. Use your current project/worktree; a saved working folder takes effect on wake/restart.\n'
+  # The Room has two parts: the member's own channel, and the whole-Hive chat.
+  if [[ -n $project ]]; then
+    printf '. Your channel is %s: `hive say` posts there and your project follows it. For a question or news that matters beyond your project, `hive say --channel hive` reaches the whole Hive.' "$project${team:+/$team}"
+  else
+    printf '. You have no project: `hive say` posts to hive, the chat every member follows.'
+  fi
+  printf ' Requests name recipients; routine updates stay passive. Use hive for current name/team routing. Use your current project/worktree; a saved working folder takes effect on wake/restart.\n'
   printf '%s\n' "$value" >"$marker" 2>/dev/null || true
 }
 

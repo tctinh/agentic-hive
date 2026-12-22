@@ -1096,7 +1096,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("message ID not found")
                 else:
                     result = hive_messages.browse(HIVE_ROOT,
-                        channel=query.get("channel", [None])[0], query=query.get("q", [""])[0],
+                        channel=query.get("channel", [None])[0], project=query.get("project", [None])[0],
+                        query=query.get("q", [""])[0],
                         since=int(query.get("since", ["0"])[0]),
                         before=int(query["before"][0]) if "before" in query else None, limit=limit)
                 self._send(200, json.dumps(result), "application/json")

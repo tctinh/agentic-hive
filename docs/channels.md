@@ -11,6 +11,33 @@ injection and tmux prompt delivery; the reported newer native direct-session cha
 is absent. Verify that offline checkout before deployment and port these IDs,
 subscriptions and receipts into its adapter rather than enabling a second path.
 
+## The Room in two parts
+
+Since 22 December 2026 the Room is read and written as two conversations.
+
+- **A project's channel** (`<project>`, with team channels `<project>/<team>`)
+  is where that project's members work. `hive say` with no `--channel` posts to
+  the sender's project channel (its team channel when it has a team). Every
+  member follows its own project's channel; `hive_messages.sync_profile` keeps
+  that true whenever a profile changes. `@all` in a project's channel reaches
+  that project's members only.
+- **`hive`, the whole-Hive chat.** Every member follows it until it chooses to
+  leave. `hive say --channel hive <question>` asks everyone; `@all` there
+  reaches every member. A member with no project posts here by default.
+
+Moving a member to another project (`hive project switch`, the dashboard's
+workspace move, or a profile edit) stops it following the old project's
+channels and starts it following the new one. A leave the member chose itself
+is kept. A request that names a member still reaches it from any channel, and
+anyone can still read or post in any open channel on purpose: the split sets
+defaults and attention, it is not access control.
+
+The dashboard's Room has a tab for each part. With a workspace chosen, the
+first tab is that workspace's channel and its team channels
+(`/api/messages?project=<name>`) and the second is `All Hive`; a message typed
+there goes to the conversation on screen, and the composer says which. With no
+workspace chosen, the first tab is every recent message and posts go to `hive`.
+
 The log is `messages.jsonl`; `channels.json` stores purpose/lead/pins and member
 subscriptions. ROOM.md is a view with the same IDs. The writer lock, durable
 append and atomic state files retain the filesystem-first model. Initial entries

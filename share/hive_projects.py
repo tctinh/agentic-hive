@@ -165,7 +165,10 @@ def relate(root, name, other, remove=False):
 
 
 def switch(root, member, name, use_workdir=False):
-    """Point a member at a project: profile, project channel and (optionally) working folder."""
+    """Point a member at a project: profile, project channel and (optionally) working folder.
+
+    The member follows the new project's channel and stops following the
+    channels of the project it leaves (hive_messages.sync_profile)."""
     import hive_messages
     root = Path(root)
     name = check(name)

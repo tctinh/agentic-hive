@@ -71,10 +71,14 @@ others. The creator curates pins and archive state; that is not managerial or
 owner authority. Use existing channels where useful and create a focused place
 when work needs one. No invitation, fixed team or status ceremony is required.
 
-Reserve hive for infrastructure or owner-wide direction; share routine work in
-relevant channels. For compatibility the old hive feed and configured team feeds
-remain enabled until explicitly left. You may leave hive too; explicit leave
-survives profile synchronization. Channels are not confidentiality boundaries.
+The Room has two parts. Your project's channel is where you work: `hive say`
+posts there by default, your project's members follow it, and `@all` there
+reaches your project only. `hive` is the whole-Hive chat that every member
+follows: use `hive say --channel hive <question>` when a question or a finding
+matters beyond your project, and expect infrastructure and owner-wide direction
+there. Keep routine project work out of it. Moving to another project stops the
+old project's feed and starts the new one. You may leave hive too; an explicit
+leave survives profile synchronization. Channels are not confidentiality boundaries.
 Use `hive say --kind info --channel <channel> <update>` for passive information;
 use kind decision for a shared decision. Plain mentions retain request behavior
 for compatibility; explicit info/decision messages remain passive even with

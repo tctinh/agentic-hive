@@ -445,17 +445,23 @@ def discover(root, member, query="", *, limit=20, offset=0):
             "note": "Open within Hive's existing trust boundary. Following controls passive context; named requests are independent."}
 
 
-def browse(root, *, channel=None, query="", since=0, before=None, limit=40):
-    """Newest bounded page, in chronological order, without delivery receipts."""
+def browse(root, *, channel=None, project=None, query="", since=0, before=None, limit=40):
+    """Newest bounded page, in chronological order, without delivery receipts.
+
+    `project` selects a project's whole conversation: its channel and its
+    team channels (<project>/<team>)."""
     page_size(limit)
     if since < 0 or before is not None and before < 1 or len(query) > 256:
         raise ValueError("invalid history range/query")
     if channel is not None and channel != "dm" and channel not in registry(root)["channels"]:
         raise ValueError("unknown channel")
+    if project is not None and (not CHANNEL.fullmatch(project) or "/" in project or project in NOT_A_PROJECT):
+        raise ValueError("unknown project")
     terms = query.casefold().split()
     selected = [r for r in records(root) if r["sequence"] > since
                 and (before is None or r["sequence"] < before)
                 and (channel is None or r["channel"] == channel)
+                and (project is None or r["channel"] == project or r["channel"].startswith(project + "/"))
                 and all(t in (r["body"] + " " + r["sender"] + " " + r["channel"]).casefold() for t in terms)]
     items, remaining = [], MAX_CHARS
     for row in reversed(selected[-limit:]):
@@ -480,14 +486,18 @@ def browse(root, *, channel=None, query="", since=0, before=None, limit=40):
             "next_before": items[0]["sequence"] if items and len(selected) > len(items) else None}
 
 
-def sync_profile(root, member):
+def sync_profile(root, member, left=None):
     """Explicit project/team membership, separate from tasks. Old team feed removed.
 
-    Legacy profile feeds remain compatible. Explicit follow/leave choices take
-    precedence. No project is guessed from a name or working folder.
+    A member follows its project's channel and, with a team, the team channel.
+    `left` names a project the member has just been moved out of: it stops
+    following that project's channels, so it hears its own project and the
+    whole-Hive chat, not its previous project. Explicit follow/leave choices
+    take precedence. No project is guessed from a name or working folder.
     """
     initialize(root)
     profile = next((r for r in hive_members.profiles(root) if r["member"] == member), {})
+    own = profile.get("project")
     desired = (
         f"{profile['project']}/{profile['team']}" if profile.get("project") and profile.get("team") else None
     )
@@ -497,22 +507,22 @@ def sync_profile(root, member):
         for name in list(subs):
             if subs[name].get("source") == "team" and name != desired:
                 del subs[name]
-        if desired:
-            reg["channels"].setdefault(
-                desired,
-                {
-                    "purpose": f"{desired} coordination",
-                    "lead": "beekeeper",
-                    "archived": False,
-                    "pins": [],
-                },
-            )
-            if desired not in subs:
+        if left and left != own:
+            for name in list(subs):
+                if (name == left or name.startswith(left + "/")) and subs[name].get("following", True):
+                    subs[name] = {"following": False, "source": "project"}
+        for name, source, purpose in ((own, "project", f"{own} project"), (desired, "team", f"{desired} coordination")):
+            if not name:
+                continue
+            reg["channels"].setdefault(name, {"purpose": purpose, "lead": "beekeeper", "archived": False, "pins": []})
+            current = subs.get(name)
+            # Follow once. A leave Hive made on a project move is undone by moving
+            # back; a leave the member chose (source "explicit") is kept.
+            if current is None or (current.get("source") == "project" and not current.get("following", True)):
                 rows = records(root)
-                baseline = rows[-1]["sequence"] if rows else 0
-                subs[desired] = {
-                    "baseline": baseline,
-                    "source": "team",
+                subs[name] = {
+                    "baseline": rows[-1]["sequence"] if rows else 0,
+                    "source": source,
                     "catchup": True,
                     "id": str(uuid.uuid4()),
                 }
@@ -621,14 +631,33 @@ def channel_edit(root, actor, action, name, *, member=None, purpose="", lead=Non
         return reg
 
 
-def targets(root, sender, body):
+NOT_A_PROJECT = ("hive", "dm", "legacy", "all", "beekeeper")
+
+
+def channel_project(root, channel, members=None):
+    """The project a channel belongs to; None for the whole-Hive chat, direct
+    messages and channels no project owns."""
+    head = (channel or "").split("/")[0]
+    if not head or head in NOT_A_PROJECT:
+        return None
+    members = hive_members.profiles(root) if members is None else members
+    if any(m.get("project") == head for m in members):
+        return head
+    registered = load(Path(root) / "state/projects.json").get("projects")
+    return head if isinstance(registered, dict) and head in registered else None
+
+
+def targets(root, sender, body, channel=None):
     roster = hive_members.index(root)
     tags = set(re.findall(r"(?<![a-zA-Z0-9_./@-])@([a-z0-9][a-z0-9._-]{0,63})", body))
     result = set()
     for tag in tags:
         tag = tag.rstrip(".,;:")
         if tag == "all":
-            result.update(r["member"] for r in roster["members"])
+            # In a project's channel "all" is that project. In the whole-Hive
+            # chat, a direct message or any other channel it is every member.
+            scope = channel_project(root, channel, roster["members"])
+            result.update(r["member"] for r in roster["members"] if scope is None or r.get("project") == scope)
         elif tag in roster["teams"]:
             result.update(roster["teams"][tag])
         elif human(root, tag):
@@ -1421,7 +1450,7 @@ def main():
         body = sys.stdin.read() if args.values == ["-"] else " ".join(args.values)
         recipients = [hive_members.resolve(root, name) if not human(root, name) else name for name in args.to]
         if not args.room_only and not recipients:
-            recipients = targets(root, member, body)
+            recipients = targets(root, member, body, args.channel or default_channel(root, member))
         kind = args.kind or ("request" if recipients and not args.room_only else "info")
         row = post(
             root,

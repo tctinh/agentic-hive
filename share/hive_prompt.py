@@ -277,6 +277,29 @@ def harness_native_receipt(record, path, telemetry, window=64 * 1024 * 1024):
     return None
 
 
+def journal_handed_off(root, path, record):
+    """Every ID of this journal is already in the member's message state.
+
+    The same test dispatch() and the hooks use (hive_messages.handed_ids):
+    cursor, seen or receipt, for requests and non-requests alike. It retires
+    nothing by itself and is never a prompt acknowledgment.
+    """
+    from hive_messages import handed_off, records
+    ids = record.get("ids") if isinstance(record, dict) else None
+    if not isinstance(ids, list) or not ids:
+        return False
+    value = load(path / "delivery.json")
+    # Receipts and seen IDs need no ledger read; the cursor does.
+    return handed_off((), value, ids) or handed_off(records(root), value, ids)
+
+
+def operator():
+    """Who is acting, for the record: a Hive identity, the sudo caller, the account."""
+    import pwd
+    return {"member": os.environ.get("HIVE_MEMBER") or None, "sudo_user": os.environ.get("SUDO_USER") or None,
+        "user": pwd.getpwuid(os.getuid()).pw_name}
+
+
 def closed_journal_proof(root, member, record):
     """Canonical closure makes a request obsolete; it does not prove receipt.
 
@@ -411,7 +434,7 @@ def delivery_status(root, member):
         if proof_acknowledges(rebound, native, session):
             proof, confirmed, rebound_from = native, True, record.get("session_id")
             record = rebound
-    received = load(path / "delivery.json").get("request_receipts", [])
+    handoff = journal_handed_off(root, path, record)
     pending = load(path / "pending-wake.json")
     closure = closed_journal_proof(root, member, record) if record and record.get("stage") != "acknowledged" else None
     retired = record.get("stage") == "retired" and bool(record.get("retirement"))
@@ -421,11 +444,13 @@ def delivery_status(root, member):
         "last_outcome": load(path / "delivery-outcome.json"),
         "submission_proven": confirmed, "native_proof": proof, "rebound_from": rebound_from,
         "closure_proof": closure, "retirement_candidate": bool(closure and not retired),
-        "hook_handoff": bool(record.get("ids") and all(id in received for id in record["ids"])),
+        "hook_handoff": handoff,
         "status": "no-journal" if not record else "retired" if retired else "submission-proven" if confirmed else "inspection-required",
         "reason": "closed requests retired; submission remains unproven" if retired else None if confirmed or not record else
             "canonical requests closed; reconcile at an identified quiet empty target; submission remains unproven" if closure else
-            "missing or changed session identity" if not stable else "no exact submission proof; preserve the draft and do not resend"}
+            "missing or changed session identity" if not stable else
+            "its messages are already handed off; the next delivery sets this journal aside at an empty composer; submission remains unproven" if handoff else
+            "no exact submission proof; preserve the draft and do not resend"}
 
 
 def reconcile_delivery(root, member, *, run=subprocess.run, compatible=False):
@@ -464,6 +489,87 @@ def reconcile_delivery(root, member, *, run=subprocess.run, compatible=False):
             acknowledged["rebound_from"] = report["rebound_from"]
         atomic(path / "prompt-delivery.json", acknowledged)
     return report
+
+
+def resolve_delivery(root, member, reason, *, run=subprocess.run):
+    """Caller holds .prompt.lock. Set aside, by an operator's decision, what proof cannot settle.
+
+    Proof is tried first (reconcile_delivery). What remains is moved whole to
+    state/retired-journals/ with the reason, who decided and a copy of whatever
+    the composer shows. Nothing is typed, nothing in the terminal is cleared
+    and no receipt is invented: the member's cursor and receipts are untouched,
+    so a message it does not already hold stays owed and is offered again.
+    """
+    from hive_messages import handed_ids, locked, records
+    reason = " ".join(str(reason or "").split())
+    if not reason:
+        raise ValueError("delivery-resolve needs --reason <why>: say why proof cannot settle this delivery")
+    path = Path(root) / "members" / member / "state"
+    report = reconcile_delivery(root, member, run=run)
+    record = load(path / "prompt-delivery.json")
+    pending = load(path / "pending-wake.json")
+    unsettled = bool(record) and record.get("stage") not in ("acknowledged", "retired")
+    latched = bool(pending.get("attempted"))
+    if not unsettled and not latched:
+        settled = bool(report.get("audit"))
+        return {"member": member, "status": "settled-by-proof" if settled else "nothing-to-resolve",
+            "delivery": report["status"], "summary": "Proof settled this delivery; no operator decision was needed."
+            if settled else "No unsettled delivery attempt; nothing was changed."}
+    # What this decision covers: the unsettled journal and a latched queue batch.
+    ids = list(dict.fromkeys([*((record.get("ids") or []) if unsettled else []),
+        *(((pending.get("batch") or {}).get("ids") or []) if latched else [])]))
+    held = handed_ids(records(root), load(path / "delivery.json"), ids)
+    owed = [identity for identity in ids if identity not in held]
+    telemetry = load(Path(root) / "telemetry/members" / f"{member}.json")
+    try:
+        # Read only: the draft stays in the terminal exactly as it is.
+        parts, pane = terminal_snapshot(member, run)
+        draft = {"captured": parts is not None, "pane_id": pane,
+            "text": None if parts is None else "\n".join(parts), "empty": None if parts is None else empty(parts)}
+        if parts is None:  # a dialog or an unknown screen: keep what was in the way
+            draft["screen"] = run(["tmux", "capture-pane", "-p", "-t", f"=hive-{member}:0.0"],
+                text=True, capture_output=True, check=True).stdout.splitlines()[-24:]
+    except (OSError, subprocess.CalledProcessError) as error:
+        draft = {"captured": False, "error": str(error)}
+    now = time.time_ns()
+    label = str(record.get("attempt_id") or record.get("hash") or "queue")[:8]
+    kept = path / "retired-journals" / (
+        f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now // 10**9))}-{label}-{uuid.uuid4().hex[:6]}.json")
+    entry = {"event": "operator-resolve", "at_ns": now,
+        "at": datetime.fromtimestamp(now / 10**9).astimezone().isoformat(timespec="seconds"),
+        "by": operator(), "reason": reason, "journal": record, "pending": pending,
+        "evidence": {name: report.get(name) for name in (
+            "status", "reason", "submission_proven", "hook_handoff", "current_session", "last_outcome")},
+        "handed_off": [identity for identity in ids if identity in held], "owed": owed, "draft": draft,
+        "telemetry": {name: telemetry.get(name) for name in ("session_id", "status", "pid", "last_event", "harness")}}
+    # Keep the evidence before changing anything it describes.
+    atomic(kept, entry)
+    audit = audit_record(path, "operator-resolve", record, reason=reason, by=entry["by"], kept=str(kept))
+    if unsettled:
+        atomic(path / "prompt-delivery.json", {})
+    with locked(path / ".wake.lock"):
+        queue = load(path / "pending-wake.json")
+        if queue.get("attempted"):
+            # Release the attempt latch; the queued IDs themselves stay queued.
+            queue["attempted"] = False
+            queue.pop("batch", None)
+            if queue.get("ids"):
+                atomic(path / "pending-wake.json", queue)
+            else:
+                (path / "pending-wake.json").unlink(missing_ok=True)
+    composer_state = "unreadable" if not draft.get("captured") else "empty" if draft.get("empty") else "occupied"
+    lines = [f"Set aside in {kept}."]
+    if owed:
+        lines.append(f"Not recorded as delivered, so offered again: {', '.join(owed)}.")
+    elif ids:
+        lines.append("Every message in it is already handed off to the member; nothing is sent again.")
+    if composer_state == "occupied":
+        lines.append("The composer still holds text, left as it is: submit or clear it in the member's terminal, or deliveries keep waiting.")
+    elif composer_state == "unreadable":
+        lines.append("The composer could not be read; nothing in the terminal was changed.")
+    return {"member": member, "status": "resolved", "reason": reason, "by": entry["by"], "kept": str(kept), "audit": audit,
+        "journal_stage": record.get("stage"), "handed_off": entry["handed_off"], "owed": owed,
+        "composer": composer_state, "latch_released": latched, "summary": " ".join(lines)}
 
 
 def normalized(text):
@@ -645,6 +751,7 @@ PLACEHOLDERS = (
     r'Ask anything… ".*"',  # OpenCode
     r"(?:Auto|Plan|Accept-edits) mode: [^\n]*\(shift\+tab to cycle\)",  # Antigravity
     r"⇧⇥ to change thinking effort",  # omp
+    r'Try "[^"\n]+"',  # Claude Code's rotating hint, e.g. Try "how does <filepath> work?"
 )
 
 
@@ -797,18 +904,18 @@ def send(root, member, message, *, run=subprocess.run, require_idle=False):
         audit_record(path, "replace-retired", previous)
         previous = {}
     if previous and previous.get("stage") != "acknowledged":
-        # A hook can hand off the old request without submitting its terminal
-        # draft. That is not a prompt ACK. Retire this obsolete transport only
-        # for a different batch after verifying the current composer is empty;
-        # retain its evidence and never repaste it or erase another draft.
-        received = load(path / "delivery.json").get("request_receipts", [])
-        if (not same and previous.get("session_id") == identity
-            and previous.get("ids") and all(id in received for id in previous["ids"])):
+        # The hooks can hand off the old batch without its terminal draft ever
+        # being submitted. That is not a prompt ACK. Retire this obsolete
+        # transport only for a different batch after verifying the current
+        # composer is empty; retain its evidence and never repaste it or erase
+        # another draft. "Handed off" is the shared test dispatch() uses, so a
+        # delivered decision or info message counts exactly as a request does.
+        if not same and previous.get("session_id") == identity and journal_handed_off(root, path, previous):
             draft, pane = snapshot()
             if not empty(draft):
-                return 3, "old request reached a hook, but the composer is not empty; no input was pasted"
+                return 3, "old batch was already handed off, but the composer is not empty; no input was pasted"
             atomic(path / "retired-prompt-delivery.json", dict(previous,
-                stage="retired", reason="request handed off through hook; prompt submission unproven"))
+                stage="retired", reason="messages already handed off (cursor, seen or receipt); prompt submission unproven"))
             audit_record(path, "retire-hook-handoff", previous)
             previous = {}
         if not same or previous.get("session_id") != identity:
@@ -901,6 +1008,14 @@ def main():
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", member):
             return 0
         record_receipt(os.environ.get("HIVE_ROOT", "/srv/hive"), member, json.load(sys.stdin))
+        return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "delivery-resolve":
+        try:
+            report = resolve_delivery(os.environ.get("HIVE_ROOT", "/srv/hive"), sys.argv[2], sys.argv[3])
+        except ValueError as error:
+            print(f"hive-member: {error}", file=sys.stderr)
+            return 1
+        print(json.dumps(report))
         return 0
     if len(sys.argv) == 3 and sys.argv[1] in ("delivery-status", "delivery-reconcile", "delivery-retire-compatible"):
         root = os.environ.get("HIVE_ROOT", "/srv/hive")

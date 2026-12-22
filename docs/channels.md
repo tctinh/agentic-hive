@@ -71,7 +71,8 @@ An overwritten hook receipt can also be recovered from an exact persisted Codex
 user message: same session metadata, complete prompt hash/IDs and a timestamp
 after the journal's previous receipt. The bounded lookup stays within the
 member's Codex session directory; quoted, developer and tool text cannot confirm
-input. When all old request IDs were instead handed off through hooks, a
+input. When every message of the old batch was instead handed off (at or before
+the cursor, seen or receipted; see `delivery-reconciliation.md`), a
 different batch may retire that obsolete transport only after verifying an
 empty composer. The old record is retained separately as `retired`, without
 claiming prompt acknowledgment. Occupied drafts and unproven outcomes remain

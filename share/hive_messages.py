@@ -816,6 +816,33 @@ def advance(rows, value, accepted, *, ignored=()):
     value["seen"] = sorted(seen)
 
 
+def handed_ids(rows, value, among=None):
+    """The one test for "this member already holds this message".
+
+    A message is handed off when it is a ledger record at or before the
+    member's cursor, or its ID is in the member's seen set or request receipts.
+    Hooks and dispatch() never offer such a message again. Requests and
+    non-requests (decisions, results, info) are judged alike.
+
+    This is evidence about message state only, never a prompt acknowledgment:
+    a sender must still find the composer empty before it sets an old journal
+    aside on this basis. An ID the ledger does not know is not handed off,
+    however high the cursor. `among` limits the answer to those IDs.
+    """
+    held = set(value.get("seen", ())) | set(value.get("request_receipts", ()))
+    cursor = value.get("cursor", 0)
+    if among is None:
+        return held | {r["id"] for r in rows if r["sequence"] <= cursor}
+    wanted = set(among)
+    return (held & wanted) | {r["id"] for r in rows if r["id"] in wanted and r["sequence"] <= cursor}
+
+
+def handed_off(rows, value, ids):
+    """Every one of these IDs is handed off (handed_ids); an empty list never is."""
+    ids = list(ids or ())
+    return bool(ids) and handed_ids(rows, value, ids) == set(ids)
+
+
 def needs_context(row, value, seen, assigned, received):
     identity = row["id"]
     return identity not in received and (
@@ -855,7 +882,7 @@ def prepare(root, member, header="", max_messages=MAX_MESSAGES, max_chars=MAX_CH
         received = set(value["request_receipts"])
         # Composer-confirmed handoff may precede its prompt hook. A normal
         # checkpoint can retire that wake using the already accepted IDs.
-        handed = [r["id"] for r in rows if r["sequence"] <= value["cursor"] or r["id"] in seen or r["id"] in received]
+        handed = handed_ids(rows, value)
         clear_wake(root, member, handed)
         if value.get("offered"):
             offer = value["offered"]
@@ -1083,16 +1110,17 @@ def journal_owns_batch(path, pending, telemetry):
         and journal.get("hash") == hashlib.sha256(text.strip().encode()).hexdigest())
 
 
-def journal_handed_off(path, telemetry):
+def journal_handed_off(path, telemetry, rows=()):
     """Old context handoff may release a latch, never assert a terminal ACK.
 
-    The sender must still verify an empty composer before retiring the old
-    journal for a different batch. A high Room cursor alone is insufficient.
+    Every journal ID must pass the shared handed_ids() test. The sender must
+    still verify an empty composer before retiring the old journal for a
+    different batch. A high Room cursor alone is insufficient: without the
+    ledger rows only seen IDs and receipts count.
     """
     journal = load(path / "prompt-delivery.json")
-    received = load(path / "delivery.json").get("request_receipts", [])
     return bool(journal.get("session_id") and journal.get("session_id") == telemetry.get("session_id")
-        and journal.get("ids") and all(id in received for id in journal["ids"]))
+        and handed_off(rows, load(path / "delivery.json"), journal.get("ids")))
 
 
 def journal_submission_proven(path, telemetry):
@@ -1135,15 +1163,13 @@ def dispatch(root, row, *, retry=False):
         path = nest(root, member)
         with locked(path / ".wake.lock"):
             value = state(root, member)
-            if row["sequence"] <= value["cursor"] or row["id"] in value["seen"] or row["id"] in value["request_receipts"]:
+            if handed_off([row], value, [row["id"]]):
                 continue
             pending = load(path / "pending-wake.json", {"ids": [], "attempted": False})
             # A hook can accept this batch while its sender is interrupted.
             # Prune only IDs already handed off by the message state; this
             # neither acknowledges nor submits any retained terminal draft.
-            seen = set(value["seen"])
-            received = set(value["request_receipts"])
-            handed = {r["id"] for r in rows if r["sequence"] <= value["cursor"] or r["id"] in seen or r["id"] in received}
+            handed = handed_ids(rows, value)
             retired = handed | {r["id"] for r in rows
                                 if r["id"] in pending["ids"] and (
                                     not deliverable(root, reg, rows, r, member)
@@ -1163,7 +1189,7 @@ def dispatch(root, row, *, retry=False):
             busy = telemetry.get("status") == "working"
             latched = pending["attempted"] and not retry
             if latched and not busy and (journal_owns_batch(path, pending, telemetry)
-                or journal_handed_off(path, telemetry) or journal_submission_proven(path, telemetry)):
+                or journal_handed_off(path, telemetry, rows) or journal_submission_proven(path, telemetry)):
                 latched = False
             if adapter(root, member) != "hooks" or busy or latched:
                 atomic(path / "pending-wake.json", pending)
@@ -1263,10 +1289,8 @@ def drain(root, member):
     journal = load(path / "prompt-delivery.json")
     if pending.get("attempted") and not journal:
         return {"queued": [member]}
-    value = state(root, member)
-    row = next((r for r in rows if r["id"] in pending["ids"]
-                and r["sequence"] > value["cursor"] and r["id"] not in value["seen"]
-                and r["id"] not in value["request_receipts"]), None)
+    handed = handed_ids(rows, state(root, member), pending["ids"])
+    row = next((r for r in rows if r["id"] in pending["ids"] and r["id"] not in handed), None)
     return dispatch(root, row, retry=True) if row else {"queued": []}
 
 

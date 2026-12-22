@@ -39,6 +39,7 @@ class Terminal:
         self.busy_after_load = False
         self.footer = ""
         self.below_cursor = ""
+        self.placeholder = "Ask Codex to do anything"
 
     def acknowledge(self):
         self.draft = ""
@@ -66,7 +67,7 @@ class Terminal:
             if self.dialog or (self.dialog_after_paste and self.pastes):
                 out = "Transcript\nPermission required\n"
             else:
-                lines = self.draft.split("\n") if self.draft else ["Ask Codex to do anything"]
+                lines = self.draft.split("\n") if self.draft else [self.placeholder]
                 out = "Transcript\n› " + lines[0] + "\n"
                 out += "".join(("  " + line if line else "") + "\n" for line in lines[1:])
                 if self.below_cursor and self.pastes:
@@ -116,6 +117,19 @@ class PromptTests(unittest.TestCase):
         return json.loads((self.root / "members/bob/state/prompt-delivery.json").read_text())["stage"]
 
     def test_original_blank_row_failure_now_one_paste_one_enter(self):
+        self.assertEqual(self.send()[0], 0)
+        self.assertEqual((self.terminal.pastes, self.terminal.enters), (1, 1))
+        self.assertEqual(self.stage(), "acknowledged")
+
+    def test_claude_code_hint_is_an_empty_composer(self):
+        # An empty Claude Code composer shows a grey example. It is not a draft,
+        # and refusing to paste beside it left new sessions unreachable.
+        for hint in ('Try "how does <filepath> work?"', 'Try "fix lint errors"', 'Try "refactor <filepath>"'):
+            self.assertTrue(prompt.empty([hint]), hint)
+            self.assertTrue(prompt.empty(prompt.composer(["❯\xa0" + hint, "─" * 40], 0)), hint)
+        for draft in ('Try "this" and then that', "Try harder", 'please Try "x"', 'Try "a"\nand more', 'Try ""'):
+            self.assertFalse(prompt.empty(draft.split("\n")), draft)
+        self.terminal.placeholder = 'Try "how does <filepath> work?"'
         self.assertEqual(self.send()[0], 0)
         self.assertEqual((self.terminal.pastes, self.terminal.enters), (1, 1))
         self.assertEqual(self.stage(), "acknowledged")

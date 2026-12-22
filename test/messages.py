@@ -442,9 +442,9 @@ class MessageTests(unittest.TestCase):
         atomic(path / "prompt-delivery.json", {"session_id":"fixture-session", "stage":"pasted",
             "ids":[old["id"]], "hash":hashlib.sha256(text.strip().encode()).hexdigest(),
             "pane_id":"%1", "receipt_before":""})
-        value = messages.state(self.root,"bob")
-        value['cursor'] = old['sequence']
-        messages.save_state(self.root,"bob",value)
+        # The old request is not handed off (no cursor, seen ID or receipt), so
+        # native history is the only evidence on offer. A cursor at a ledger
+        # record does count as handed off: test/delivery_handoff.py covers it.
         new = self.post("new", channel="dm", kind="request", recipients=["bob"])
         body = messages.WRAPPER + messages.envelope(new, 8000)
         atomic(path / "pending-wake.json", {"ids":[new["id"]], "attempted":True,

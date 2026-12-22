@@ -2,8 +2,11 @@
 #   [Service]
 #   ExecStart=
 #   ExecStart=/usr/bin/hive-web --address 0.0.0.0 --port 8080
-# Anyone who reaches the dashboard can drive member terminals and a host
-# shell as the hive user; keep it on loopback unless you mean otherwise.
+#   Environment=HIVE_WEB_HOSTS=hive.example.ts.net,100.64.0.7
+# The dashboard answers only to 127.0.0.1, localhost and the names listed in
+# HIVE_WEB_HOSTS (or --allow-host). Anyone who reaches it can read it;
+# terminals and changes (a shell as the hive user) also need the token in
+# /srv/hive/state/web-token: `sudo -u hive -i hive-web --print-token`.
 [Unit]
 Description=Agentic Hive Beekeeper dashboard
 After=network.target agentic-hive-init.service

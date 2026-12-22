@@ -39,6 +39,7 @@ post_install() {
      echo "$USER ALL=(hive) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/agentic-hive
      sudo chmod 0440 /etc/sudoers.d/agentic-hive
      sudo systemctl enable --now hive-web.service     # dashboard on http://127.0.0.1:8080/
+     sudo -u hive -i hive-web --print-token           # the dashboard asks each browser for this once
    Log out and back in for the group change. Sign in to the harnesses as hive:
      sudo -u hive -i claude | codex login | opencode auth | agy
    Start members with: hive-launch <name> [claude|codex|opencode|omp|antigravity] [dir]
@@ -46,6 +47,8 @@ EOF
 }
 
 post_upgrade() {
+  local first_token=0
+  [ -e /srv/hive/state/web-token ] || first_token=1
   _account
   _claude_hooks merge
   _legacy_install
@@ -60,6 +63,13 @@ post_upgrade() {
   elif systemctl is-active --quiet hive-web.service 2>/dev/null; then
     echo "  hive-web was not restarted: restarting it would stop running members."
     echo "  Run 'systemctl daemon-reload' and restart it when no member is working."
+  fi
+  if [ "$first_token" = 1 ]; then
+    echo ":: agentic-hive: the dashboard now asks each browser once for a token before"
+    echo "   it opens a terminal or changes anything. Print it with:"
+    echo "     sudo -u hive -i hive-web --print-token"
+    echo "   If you open the dashboard by a name other than 127.0.0.1 or localhost, list it:"
+    echo "     sudo systemctl edit hive-web   # [Service] Environment=HIVE_WEB_HOSTS=<name>"
   fi
 }
 

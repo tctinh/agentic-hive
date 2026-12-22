@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """hive-web — Beekeeper dashboard and terminal over HTTP.
 
-    hive-web [--address 0.0.0.0] [--port 8080]
+    hive-web [--address 127.0.0.1] [--port 8080] [--allow-host NAME]...
+    hive-web --print-token
+
+Access (install/README.md, "Dashboard access"): every request must name a
+host this dashboard serves (127.0.0.1, localhost, the bind address, and each
+--allow-host / HIVE_WEB_HOSTS name). Every POST and every /ws/ terminal must
+also carry the secret kept in a 0600 file (state/web-token under the root).
 
 GET /            the dashboard page (polls /api/state)
 GET /api/state   JSON snapshot of members, claims, Room and host
@@ -13,6 +19,7 @@ GET /api/devlogs List dev-log articles in shared artifacts
 GET /api/devlog  Read one Markdown article with bundled media
 GET /api/devlog-media Serve bundled images/GIFs/video, including byte ranges
 POST /api/room-done  Dismiss one Beekeeper notification
+POST /api/auth       Check the dashboard token (200) without changing anything
 
 Runs as the unprivileged hive user. Telemetry is a hint; process state wins.
 """
@@ -22,18 +29,22 @@ import base64
 import binascii
 import fcntl
 import hashlib
+import hmac
 import json
 from http.cookies import CookieError, SimpleCookie
 import os
 import pty
 import pwd
 import re
+import secrets
 import select
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -66,6 +77,125 @@ import hive_projects
 from hive_runtime import lifecycle_state
 
 
+# ------------------------------------------------------------ access control
+# The dashboard drives member terminals and a host shell as the hive user, so
+# reaching its port must not be enough:
+#  - every request names a host this dashboard was told to serve. A web page
+#    that re-points its own domain at this address (DNS rebinding) still sends
+#    its own name, and is refused;
+#  - every POST and terminal socket carries the secret from a 0600 file. Other
+#    local accounts and requests forged from another site do not have it.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+ALLOWED_HOSTS = set(LOOPBACK_HOSTS)  # main() adds the bind address and configured names
+TOKEN_FILE = None  # main() may set it; otherwise HIVE_WEB_TOKEN_FILE or <root>/state/web-token
+TOKEN_MIN_LENGTH = 16
+WS_PROTOCOL = "hive-terminal"
+WS_TOKEN_PREFIX = "hive-token."
+
+
+def authority_host(value):
+    """Host of a Host header or URL authority: lower case, without port,
+    brackets or trailing dot. Empty when it is not a plain host[:port]."""
+    value = (value or "").strip().lower()
+    if value.startswith("["):
+        host, bracket, port = value[1:].partition("]")
+        if not bracket or (port and not re.fullmatch(r":\d{1,5}", port)):
+            return ""
+    else:
+        host, colon, port = value.partition(":")
+        if colon and not re.fullmatch(r"\d{1,5}", port):
+            return ""
+        host = host.rstrip(".")
+    return host if re.fullmatch(r"[a-z0-9._:-]+", host) else ""
+
+
+def configured_host(name):
+    """An --allow-host / HIVE_WEB_HOSTS entry, as authority_host() reports it."""
+    text = name.strip().lower()
+    if text.count(":") > 1 and not text.startswith("["):
+        text = f"[{text}]"  # a bare IPv6 address
+    host = authority_host(text)
+    if not host:
+        raise ValueError(f"not a host name or address: {name!r}")
+    return host
+
+
+def account(uid):
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
+
+
+def token_path():
+    return Path(TOKEN_FILE or os.environ.get("HIVE_WEB_TOKEN_FILE") or HIVE_ROOT / "state" / "web-token")
+
+
+def read_token(create=False):
+    """The dashboard secret. Raises ValueError, saying why, when the file is
+    missing or cannot be trusted: controls stay locked rather than guess."""
+    path = token_path()
+    if create and not os.path.lexists(path):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # The token must belong to the account that serves the dashboard.
+            # Creating it as anyone else (a Beekeeper who forgot `sudo -u hive`)
+            # would leave a file that account then refuses.
+            if path.parent.stat().st_uid != os.geteuid():
+                raise ValueError(f"token file {path} is missing and only {account(path.parent.stat().st_uid)} may "
+                                 f"create it: run this as that user (sudo -u {account(path.parent.stat().st_uid)} -i hive-web --print-token)")
+            fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".web-token-")  # created 0600
+            try:
+                with os.fdopen(fd, "w") as stream:
+                    stream.write(secrets.token_urlsafe(32) + "\n")
+                try:
+                    os.link(temporary, path)  # complete or absent; never replaces a token
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(temporary)
+        except OSError as error:
+            raise ValueError(f"token file {path} cannot be created: {error.strerror}") from None
+    try:
+        # Never follow a link, and never wait on a pipe someone put there.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise ValueError(f"token file {path} is missing; `hive-web --print-token` creates it") from None
+    except OSError as error:
+        raise ValueError(f"token file {path} cannot be read: {error.strerror}") from None
+    try:
+        status = os.fstat(fd)
+        if not stat.S_ISREG(status.st_mode):
+            raise ValueError(f"token file {path} is not a regular file")
+        if status.st_uid != os.geteuid():
+            raise ValueError(f"token file {path} belongs to {account(status.st_uid)}, not to the user running hive-web")
+        if status.st_mode & 0o077:
+            raise ValueError(f"token file {path} is open to other users; run: chmod 600 {path}")
+        token = os.read(fd, 4096).decode("utf-8", "replace").strip()
+    finally:
+        os.close(fd)
+    if len(token) < TOKEN_MIN_LENGTH or not re.fullmatch(r"[!-~]+", token):
+        raise ValueError(f"token file {path} needs at least {TOKEN_MIN_LENGTH} printable characters and no spaces")
+    return token
+
+
+def presented_token(headers):
+    """The token a client sent: an Authorization header, or, because browsers
+    cannot set headers on a WebSocket, a base64url subprotocol entry."""
+    value = headers.get("Authorization") or ""
+    if value[:7].lower() == "bearer ":
+        return value[7:].strip()
+    for offered in (headers.get("Sec-WebSocket-Protocol") or "").split(","):
+        offered = offered.strip()
+        if offered.startswith(WS_TOKEN_PREFIX):
+            encoded = offered[len(WS_TOKEN_PREFIX):]
+            try:
+                return base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
+            except ValueError:  # bad base64 or not UTF-8
+                return ""
+    return ""
+
+
 def is_beekeeper(member):
     return member == WEB_MEMBER or (HIVE_ROOT / "beekeepers" / member / "state/beekeeper.json").is_file()
 
@@ -93,7 +223,6 @@ def ensure_beekeeper(name):
         profile.parent.mkdir(parents=True, exist_ok=True)
         if not profile.exists():
             # Humans stay outside members/: older running CLIs must not wake them via @all.
-            import tempfile
             fd, temporary = tempfile.mkstemp(dir=profile.parent, prefix=".beekeeper-")
             try:
                 with os.fdopen(fd, "w") as stream:
@@ -840,9 +969,40 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def _same_origin(self):
+        # No Origin means the request did not come from a web page (curl, a
+        # script). That proves nothing on its own; the token decides.
         origin = self.headers.get("Origin")
         return not origin or (urlparse(origin).scheme in ("http", "https")
-                              and urlparse(origin).netloc == self.headers.get("Host"))
+                              and urlparse(origin).netloc.lower() == (self.headers.get("Host") or "").lower())
+
+    def _host_refused(self):
+        """Answer 403 unless the request names a host this dashboard serves."""
+        named = self.headers.get("Host") or ""
+        if authority_host(named) in ALLOWED_HOSTS:
+            return False
+        self._send(403, f"This Hive dashboard does not answer to the host name {named[:80]!r}.\n"
+                   "It serves 127.0.0.1, localhost and the names it was started with.\n"
+                   "To use another name or address, add it to the service and restart it:\n"
+                   "  hive-web --allow-host <name>      (or HIVE_WEB_HOSTS=<name>,<name>)\n", "text/plain; charset=utf-8")
+        return True
+
+    def _control_refused(self):
+        """Answer 403, 503 or 401 unless this request may change Hive or open a terminal."""
+        if not self._same_origin():
+            self._send(403, json.dumps({"ok": False, "error": "cross-origin request denied"}), "application/json")
+            return True
+        try:
+            expected = read_token()
+        except ValueError as error:
+            print(f"hive-web: controls locked: {error}", file=sys.stderr, flush=True)
+            self._send(503, json.dumps({"ok": False, "error": f"dashboard controls are locked: {error}"}), "application/json")
+            return True
+        given = presented_token(self.headers)
+        if not given or not hmac.compare_digest(given.encode(), expected.encode()):
+            self._send(401, json.dumps({"ok": False, "error": "dashboard token required", "token_required": True}),
+                       "application/json", (("WWW-Authenticate", 'Bearer realm="hive-web"'),))
+            return True
+        return False
 
     def _devlog_media(self, identifier, name):
         target, mime = hive_devlogs.media(HIVE_ROOT, identifier, name)
@@ -889,6 +1049,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length).decode("utf-8"))
 
     def do_GET(self):
+        if self._host_refused():
+            return
         viewer = browser_beekeeper(getattr(self, "headers", {}))
         url = urlparse(self.path)
         path = url.path
@@ -1024,10 +1186,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "not found\n", "text/plain")
 
     def do_POST(self):
+        # Every POST changes something: none is served without the token.
+        if self._host_refused() or self._control_refused():
+            return
+        if self.path == "/api/auth":  # lets the page check a token it was given
+            self._send(200, json.dumps({"ok": True}), "application/json")
+            return
         if self.path in ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile", "/api/quota/refresh", "/api/workspace", "/api/workspace-member"):
-            if not self._same_origin():
-                self._send(403, json.dumps({"ok": False, "error": "cross-origin request denied"}), "application/json")
-                return
             try:
                 if self.path == "/api/quota/refresh":
                     if not shutil.which("agy"):
@@ -1173,8 +1338,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, "not found\n", "text/plain")
 
     def handle_websocket(self, url):
-        if not self._same_origin():
-            self._send(403, "cross-origin request denied\n", "text/plain")
+        # A terminal is a shell as the hive user: same gate as a POST.
+        if self._control_refused():
             return
         if self.headers.get("Upgrade", "").lower() != "websocket":
             self._send(400, "websocket upgrade required\n", "text/plain")
@@ -1217,6 +1382,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Upgrade", "websocket")
         self.send_header("Connection", "Upgrade")
         self.send_header("Sec-WebSocket-Accept", accept_val)
+        # A browser that offered subprotocols (one carries the token) drops the
+        # connection unless one is chosen; the token entry is never echoed.
+        if WS_PROTOCOL in [p.strip() for p in (self.headers.get("Sec-WebSocket-Protocol") or "").split(",")]:
+            self.send_header("Sec-WebSocket-Protocol", WS_PROTOCOL)
         self.end_headers()
 
         actor = browser_beekeeper(self.headers)
@@ -1258,17 +1427,46 @@ def quota_refresh_worker(stop):
 
 
 def main():
+    global TOKEN_FILE
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--address", default=os.environ.get("HIVE_WEB_ADDRESS", "0.0.0.0"))
+    ap.add_argument("--address", default=os.environ.get("HIVE_WEB_ADDRESS", "127.0.0.1"),
+                    help="bind address (default 127.0.0.1, or HIVE_WEB_ADDRESS)")
     ap.add_argument("--port", type=int, default=int(os.environ.get("HIVE_WEB_PORT", "8080")))
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="another name or address browsers use for this dashboard, such as its tailnet name; "
+                         "repeatable (also HIVE_WEB_HOSTS, comma separated). 127.0.0.1, localhost and the "
+                         "bind address are always served")
+    ap.add_argument("--token-file", metavar="PATH",
+                    help="secret required for terminals and every change (default HIVE_WEB_TOKEN_FILE or "
+                         "<root>/state/web-token); created with mode 0600 when missing")
+    ap.add_argument("--print-token", action="store_true",
+                    help="print the dashboard token, creating it when missing, and exit")
     ap.add_argument("--dump", action="store_true", help="print one /api/state snapshot and exit")
     a = ap.parse_args()
     if a.dump:
         time.sleep(0.3)
         print(json.dumps(state(), indent=2))
         return
+    if a.token_file:
+        TOKEN_FILE = a.token_file
+    try:
+        names = [n for n in re.split(r"[,\s]+", os.environ.get("HIVE_WEB_HOSTS", "")) if n] + a.allow_host
+        if a.address not in ("", "0.0.0.0", "::"):
+            names.append(a.address)
+        ALLOWED_HOSTS.update(configured_host(n) for n in names)
+        token = read_token(create=True)
+    except ValueError as error:
+        ap.exit(1, f"hive-web: {error}\n")
+    if a.print_token:
+        print(token)
+        shown = "127.0.0.1" if a.address in ("", "0.0.0.0", "::") else f"[{a.address}]" if ":" in a.address else a.address
+        print("hive-web: paste the token above when the dashboard asks for it, or open this once in each\n"
+              "browser (with your own dashboard address in front if it differs):\n"
+              f"  http://{shown}:{a.port}/#token={token}", file=sys.stderr)
+        return
     srv = ThreadingHTTPServer((a.address, a.port), Handler)
-    print(f"hive-web: serving {HIVE_ROOT} on http://{a.address}:{a.port}/", flush=True)
+    print(f"hive-web: serving {HIVE_ROOT} on http://{a.address}:{srv.server_port}/ for hosts "
+          f"{', '.join(sorted(ALLOWED_HOSTS))}; token file {token_path()}", flush=True)
     stop = threading.Event()
     threading.Thread(target=room_dispatch_worker, args=(stop,), daemon=True).start()
     threading.Thread(target=quota_refresh_worker, args=(stop,), daemon=True).start()

@@ -19,6 +19,7 @@ HIVE_ROOT=/srv/hive
 PREFIX=/usr/local
 PORT=8080
 ADDRESS=127.0.0.1
+ALLOW_HOSTS=()
 BEEKEEPER=
 DO_WEB=1
 DO_HOOKS=1
@@ -40,6 +41,9 @@ Usage: hive-install --beekeeper <user> [options]
   --port <n>           dashboard port                     (default 8080)
                        below 1024 grants CAP_NET_BIND_SERVICE to hive-web
   --address <addr>     dashboard bind address             (default 127.0.0.1)
+  --allow-host <name>  another name or address browsers use for the dashboard,
+                       e.g. its tailnet name; repeatable. 127.0.0.1, localhost
+                       and a specific --address are always served
   --no-web             do not install hive-web.service
   --no-hooks           do not install /etc/claude-code/managed-settings.json
   --no-deps            do not install packages (the list is still printed)
@@ -66,6 +70,7 @@ while (($#)); do
     --prefix) PREFIX=${2:-}; shift 2 ;;
     --port) PORT=${2:-}; shift 2 ;;
     --address) ADDRESS=${2:-}; shift 2 ;;
+    --allow-host) ALLOW_HOSTS+=("${2:-}"); shift 2 ;;
     --no-web) DO_WEB=0; shift ;;
     --no-hooks) DO_HOOKS=0; shift ;;
     --no-deps) DO_DEPS=0; shift ;;
@@ -93,6 +98,9 @@ STAGE=
 [[ $PREFIX != / ]] || die "--prefix must not be /"
 [[ $PORT =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "invalid --port: $PORT"
 [[ -n $ADDRESS ]] || die "--address must not be empty"
+for host in ${ALLOW_HOSTS[@]+"${ALLOW_HOSTS[@]}"}; do
+  [[ $host =~ ^[A-Za-z0-9._:-]+$ ]] || die "invalid --allow-host (a host name or address, no port): $host"
+done
 
 # Root is only needed to touch the host: staging and dry runs write nowhere.
 if [[ -z $STAGE ]] && (( ! DRY_RUN )); then
@@ -342,6 +350,8 @@ WantedBy=multi-user.target
 EOF
 
   if (( DO_WEB )); then
+    local allow="" host
+    for host in ${ALLOW_HOSTS[@]+"${ALLOW_HOSTS[@]}"}; do allow+=" --allow-host $host"; done
     put_file 0644 "$(dest "$WEB_UNIT")" <<EOF
 [Unit]
 Description=Agentic Hive Beekeeper dashboard
@@ -362,7 +372,7 @@ Environment=GIT_CONFIG_VALUE_0=*
 # service. Their binaries must be in its PATH, not only the login profile.
 Environment=PATH=$BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 $cap
-ExecStart=$BIN_DIR/hive-web --address $ADDRESS --port $PORT
+ExecStart=$BIN_DIR/hive-web --address $ADDRESS --port $PORT$allow
 # Members run in a tmux server this service starts. Restarting the
 # dashboard (e.g. on upgrade) must stop only hive-web, not the members.
 KillMode=process
@@ -547,6 +557,8 @@ summary() {
   note "  commands:      $BIN_DIR"
   if (( DO_WEB )); then
     note "  dashboard:     http://$ADDRESS:$PORT/"
+    note "  its token:     sudo -u $HIVE_USER -i hive-web --print-token"
+    note "                 (the browser asks for it once, before a terminal or any change)"
   fi
   note "  group '$HIVE_GROUP' membership is applied now but only takes effect on"
   note "  the Beekeeper's next login — log out and back in."
@@ -554,8 +566,12 @@ summary() {
     if [[ $ADDRESS == 127.0.0.1 || $ADDRESS == ::1 || $ADDRESS == localhost ]]; then
       note "  firewall:      default is localhost-only; Hive never edits your firewall."
     else
-      say "WARNING: hive-web is bound to $ADDRESS. Anyone who reaches the dashboard"
-      say "can drive member terminals and the host shell as the $HIVE_USER user."
+      say "WARNING: hive-web is bound to $ADDRESS. Anyone who reaches the dashboard can"
+      say "read it. Terminals and changes (a shell as the $HIVE_USER user) need its token,"
+      say "which then crosses that network with every change: prefer HTTPS in front."
+      if [[ $ADDRESS == 0.0.0.0 || $ADDRESS == :: ]] && (( ${#ALLOW_HOSTS[@]} == 0 )); then
+        say "No --allow-host was given, so it answers only to 127.0.0.1 and localhost."
+      fi
     fi
     note "  to expose the dashboard, open the port yourself, e.g.:"
     note "    sudo ufw allow $PORT/tcp    # or: sudo firewall-cmd --add-port=$PORT/tcp"

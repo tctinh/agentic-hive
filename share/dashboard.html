@@ -352,6 +352,7 @@
     <button class="top-action" id="attention-link" onclick="showAttention()" hidden>For you</button>
     <button class="top-action" id="mention-alerts" onclick="enableMentionAlerts()">Enable mention alerts</button>
     <button class="top-action" id="identity-button" onclick="openIdentity()">Set your name</button>
+    <button class="top-action" id="token-button" onclick="askToken()" title="Terminals, messages and every other change need the dashboard token" hidden>Unlock controls</button>
     <span id="attention-status" class="feedback" role="status"></span>
   </header>
 
@@ -459,12 +460,24 @@
 <dialog id="identity-dialog" class="profile-dialog" aria-labelledby="identity-title">
   <form id="identity-form">
     <h2 id="identity-title">Your Beekeeper name</h2>
-    <p>Choose a distinct name so members know who is speaking. This browser remembers it. Your tailnet controls access to Hive.</p>
+    <p>Choose a distinct name so members know who is speaking. This browser remembers it. The name is a label, not a login: the dashboard token is what allows changes.</p>
     <label for="identity-name">Name</label>
     <input id="identity-name" autocomplete="nickname" maxlength="39" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,38}" placeholder="e.g. tctinh" required>
     <p>Room posts and prompts use <b>@beekeeper-yourname</b>. Changing your name keeps earlier messages under their original author.</p>
     <div class="feedback" id="identity-feedback" role="status"></div>
     <div class="action-row"><button id="identity-save" type="submit">Save name</button><button type="button" onclick="$('identity-dialog').close()">Cancel</button></div>
+  </form>
+</dialog>
+
+<dialog id="token-dialog" class="profile-dialog" aria-labelledby="token-title">
+  <form id="token-form">
+    <h2 id="token-title">Dashboard token</h2>
+    <p>Reading needs no token. Terminals, messages and every other change need the secret kept on the Hive host. This browser remembers it.</p>
+    <label for="token-value">Token</label>
+    <input id="token-value" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <p>On the host, <b>sudo -u hive hive-web --print-token</b> prints it.</p>
+    <div class="feedback" id="token-feedback" role="status"></div>
+    <div class="action-row"><button id="token-save" type="submit">Unlock</button><button type="button" onclick="$('token-dialog').close()">Cancel</button></div>
   </form>
 </dialog>
 
@@ -544,6 +557,85 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// ---- dashboard token
+// Reading is open to whoever can reach this page. Terminals and every change
+// need the secret kept on the Hive host (`hive-web --print-token`). It stays
+// in this browser's storage and travels in a header, never a cookie, so no
+// other site can make the browser send it.
+const TOKEN_KEY = "hive-web-token", WS_PROTOCOL = "hive-terminal", WS_TOKEN_PREFIX = "hive-token.";
+const plainFetch = window.fetch.bind(window);
+let tokenFallback = "", tokenPrompt = null;
+function dashboardToken() { try { return localStorage.getItem(TOKEN_KEY) || tokenFallback; } catch (_) { return tokenFallback; } }
+function rememberToken(value) {
+  tokenFallback = value || "";
+  try { if (value) localStorage.setItem(TOKEN_KEY, value); else localStorage.removeItem(TOKEN_KEY); } catch (_) {}
+  $("token-button").hidden = Boolean(value);
+}
+// "ok", "refused", or the reason the dashboard gave.
+async function checkToken(value) {
+  if (!/^[\x21-\x7e]+$/.test(value)) return "refused";
+  let response;
+  try { response = await plainFetch("/api/auth", {method: "POST", headers: {Authorization: `Bearer ${value}`}}); }
+  catch (_) { return "The dashboard did not answer."; }
+  if (response.ok) return "ok";
+  if (response.status === 401) return "refused";
+  return (await response.json().catch(() => ({}))).error || `HTTP ${response.status}`;
+}
+// Resolves true once a working token is saved, false when the dialog is dismissed.
+function askToken(message) {
+  if (tokenPrompt) return tokenPrompt;
+  const dialog = $("token-dialog");
+  $("token-value").value = "";
+  $("token-feedback").textContent = message || "";
+  dialog.returnValue = "";
+  tokenPrompt = new Promise(resolve => dialog.addEventListener("close", () => {
+    tokenPrompt = null; resolve(dialog.returnValue === "saved");
+  }, {once: true}));
+  dialog.showModal();
+  $("token-value").focus();
+  return tokenPrompt;
+}
+$("token-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const value = $("token-value").value.trim(), button = $("token-save");
+  button.disabled = true;
+  try {
+    const verdict = await checkToken(value);
+    if (verdict === "ok") { rememberToken(value); $("token-dialog").close("saved"); }
+    else $("token-feedback").textContent = verdict === "refused" ? "That token was not accepted." : verdict;
+  } finally { button.disabled = false; }
+});
+// Every POST carries the token; a refusal asks for it once and retries.
+window.fetch = async (input, init = {}) => {
+  if (String(init.method || "GET").toUpperCase() !== "POST") return plainFetch(input, init);
+  const send = () => plainFetch(input, dashboardToken()
+    ? {...init, headers: {...(init.headers || {}), Authorization: `Bearer ${dashboardToken()}`}} : init);
+  if (!dashboardToken()) { await askToken(); return send(); }  // dismissed: the refusal is the answer
+  const response = await send();
+  if (response.status !== 401) return response;
+  rememberToken("");
+  return await askToken("The saved token is no longer accepted.") ? send() : response;
+};
+function socketToken() {
+  const bytes = new TextEncoder().encode(dashboardToken());
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+// <address>/#token=<token> unlocks a browser in one step. The fragment is
+// never sent to the server and is removed from the address bar at once.
+function adoptTokenFromHash() {
+  if (!location.hash.startsWith("#token=")) return;
+  let value = location.hash.slice(7);
+  try { value = decodeURIComponent(value); } catch (_) {}
+  history.replaceState(history.state, "", location.pathname + location.search);
+  checkToken(value).then(verdict => {
+    if (verdict === "ok") rememberToken(value);
+    else askToken(verdict === "refused" ? "The token in that link was not accepted." : verdict);
+  });
+}
+window.addEventListener("hashchange", adoptTokenFromHash);
+$("token-button").hidden = Boolean(dashboardToken());
+adoptTokenFromHash();
 function formatRoomBody(body, known) {
   const reply = /^> Reply to ([a-z0-9][a-z0-9._-]{0,63}) · Room #(\d+): ([^\n]*)\n\n/.exec(body);
   const quoted = reply ? `<div class="reply-quote"><b>↳ ${esc(reply[1])} · #${esc(reply[2])}</b><br>${esc(reply[3])}</div>` : "";
@@ -1987,11 +2079,13 @@ function initTouchSelect() {
   box.addEventListener("touchcancel", () => { clearTimeout(timer); selecting = false; });
 }
 
-function connectTerminalWs() {
+let wsAttempt = 0;
+async function connectTerminalWs() {
   if (activeWs) {
     try { activeWs.close(); } catch(e) {}
     activeWs = null;
   }
+  const attempt = ++wsAttempt;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const target = activeMember || "host shell";
   const url = activeMember
@@ -1999,7 +2093,17 @@ function connectTerminalWs() {
     : `${proto}//${window.location.host}/ws/shell`;
   $("term-status").textContent = `Connecting to ${target}…`; termState("connecting");
 
-  const socket = new WebSocket(url);
+  // A browser is not told why a socket was refused, so settle the token first.
+  let refusal = "";
+  try {
+    const check = await fetch("/api/auth", {method: "POST"});
+    if (!check.ok) refusal = (await check.json().catch(() => ({}))).error || `HTTP ${check.status}`;
+  } catch (_) { refusal = "the dashboard did not answer"; }
+  if (attempt !== wsAttempt) return;  // closed or reopened meanwhile
+  if (refusal) { $("term-status").textContent = `Not connected to ${target}: ${refusal}.`; termState("down"); return; }
+
+  // Browsers cannot add headers to a WebSocket; the token rides as a subprotocol.
+  const socket = new WebSocket(url, [WS_PROTOCOL, WS_TOKEN_PREFIX + socketToken()]);
   activeWs = socket;
   socket.binaryType = 'arraybuffer';
 
@@ -2045,6 +2149,7 @@ window.addEventListener("popstate", () => {
 });
 
 function hideTerminal() {
+  wsAttempt++;  // abandon a connection still waiting for its token
   termAutoFull = false;
   leaveFullscreen();  // full screen is for the terminal
   if (activeWs) {

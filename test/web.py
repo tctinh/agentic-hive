@@ -47,12 +47,19 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
         env.start()
         self.addCleanup(env.stop)
         web.run_hive("hive", "init")
+        # The browser in these tests reaches the dashboard as hive.local and
+        # holds its token; test/web_access.py covers the refusals.
+        hosts = patch.object(web, "ALLOWED_HOSTS", {*web.LOOPBACK_HOSTS, "hive.local"})
+        hosts.start()
+        self.addCleanup(hosts.stop)
+        self.token = web.read_token(create=True)
+        self.auth = {"Authorization": f"Bearer {self.token}"}
 
     def request(self, path, payload, origin="http://hive.local", cookie=None, drain=True):
         handler = object.__new__(web.Handler)
         body = json.dumps(payload).encode()
         handler.path = path
-        handler.headers = {"Content-Length": str(len(body)), "Origin": origin, "Host": "hive.local"}
+        handler.headers = {"Content-Length": str(len(body)), "Origin": origin, "Host": "hive.local", **self.auth}
         if cookie:
             handler.headers["Cookie"] = cookie
         handler.rfile = io.BytesIO(body)
@@ -72,7 +79,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
     def get_json(self, path, cookie=None):
         handler = object.__new__(web.Handler)
         handler.path = path
-        handler.headers = {"Cookie": cookie} if cookie else {}
+        handler.headers = {"Host": "hive.local", **({"Cookie": cookie} if cookie else {})}
         handler._send = lambda status, data, _: responses.append((status, json.loads(data)))
         responses = []
         handler.do_GET()
@@ -495,7 +502,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
         data = json.loads(web.run_hive("hive", "say", "--json", "@atlas review", member="bob"))
         self.assertEqual(data["sent"], ["alice"])
         handler = object.__new__(web.Handler)
-        handler.headers = {"Upgrade": "websocket", "Origin": "http://hive.local", "Host": "hive.local", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+        handler.headers = {"Upgrade": "websocket", "Origin": "http://hive.local", "Host": "hive.local", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", **self.auth}
         handler.request = object()
         handler.send_response = handler.send_header = handler.end_headers = lambda *args: None
         with patch.object(web, "TerminalBridge") as bridge:
@@ -569,7 +576,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
         handler = object.__new__(web.Handler)
         payload = json.dumps({"name": "mina"}).encode()
         handler.path = "/api/identity"
-        handler.headers = {"Content-Length": str(len(payload)), "Origin": "https://hive.local", "Host": "hive.local"}
+        handler.headers = {"Content-Length": str(len(payload)), "Origin": "https://hive.local", "Host": "hive.local", **self.auth}
         handler.rfile = io.BytesIO(payload)
         responses = []
         handler._send = lambda *args: responses.append(args)
@@ -633,6 +640,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
         self.assertEqual(preview["text"], note.read_text())
         handler = object.__new__(web.Handler)
         handler.path = "/api/file?path=members/alice/notes/plan.md&download=1"
+        handler.headers = {"Host": "hive.local"}
         handler.command = "GET"
         handler.wfile = io.BytesIO()
         headers = {}
@@ -679,6 +687,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
         self.assertEqual(preview["image_mime"], "image/png")
         handler = object.__new__(web.Handler)
         handler.path = "/api/file?path=projects/sample/capture.bin&view=1"
+        handler.headers = {"Host": "hive.local"}
         handler.command = "GET"
         handler.wfile = io.BytesIO()
         headers = {}
@@ -786,6 +795,7 @@ if [[ $2 == ${HIVE_TEST_UNCONFIRMED_MEMBER:-} ]]; then echo 'submission unconfir
                     connection.sendall((
                         "GET /ws/shell HTTP/1.1\r\n"
                         f"Host: {host}\r\nOrigin: http://{host}\r\n"
+                        f"Authorization: Bearer {self.token}\r\n"
                         "Connection: Upgrade\r\nUpgrade: websocket\r\n"
                         "Sec-WebSocket-Version: 13\r\n"
                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"

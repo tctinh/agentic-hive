@@ -85,6 +85,16 @@ class InstallerTests(unittest.TestCase):
         self.install(success=False)
         self.assertEqual(config.read_text(), "broken JSON")
 
+    def test_allowed_hosts_reach_the_dashboard_unit(self):
+        self.install()
+        unit = self.root / "etc/systemd/system/hive-web.service"
+        self.assertIn("/hive-web --address 127.0.0.1 --port 8080\n", unit.read_text())
+        self.install("--address", "0.0.0.0", "--allow-host", "hive.example.ts.net", "--allow-host", "100.64.0.7")
+        self.assertIn("/hive-web --address 0.0.0.0 --port 8080 --allow-host hive.example.ts.net --allow-host 100.64.0.7\n",
+                      unit.read_text())
+        for bad in ("two words", "name;reboot", "http://name/", ""):
+            self.install("--allow-host", bad, success=False)
+
     def test_custom_configuration_reaches_runtime(self):
         args = ("--hive-user", "worker", "--hive-root", "/opt/habitat")
         self.install(*args)

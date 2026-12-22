@@ -20,7 +20,7 @@ This design enhances Agentic Hive in two key dimensions while upholding the core
                                       v                            v
 +-----------------------------------------------------------------------------------+
 |                               hive-web daemon                                     |
-|  - Token / Tailscale Auth                                                         |
+|  - Host allowlist; secret token for terminals and every change                    |
 |  - PTY Multiplexer & Session Broker                                               |
 |  - Watch (read-only) vs Steer (read-write) Mode Enforcement                       |
 +-------------------------------------|---------------------------------------------+
@@ -68,10 +68,23 @@ This design enhances Agentic Hive in two key dimensions while upholding the core
 
 ### 2.3 Security & Access Control
 - Terminal access allows code execution as Unix user `hive`.
-- Access constraints:
-  - Bind to Tailscale IP or localhost by default.
-  - Introduce an optional shared secret bearer token (`HIVE_WEB_TOKEN` or `/srv/hive/.web-token`) passed as a query param or auth header.
-  - Restrict origin headers (`Sec-WebSocket-Origin`) to prevent cross-site hijacking.
+- Access constraints, as built in `bin/hive-web`. The bearer token and origin restriction first
+  proposed here did not exist until December 2026: before that the dashboard had no login, an
+  absent `Origin` header passed the origin check, and the default bind was `0.0.0.0`. Operating
+  details are in [install/README.md](../install/README.md#dashboard-access).
+  - Binds `127.0.0.1` unless `--address` or `HIVE_WEB_ADDRESS` says otherwise.
+  - Every request must name a served host in its `Host` header: `127.0.0.1`, `localhost`, `::1`,
+    a specific bind address, and names added with `--allow-host` or `HIVE_WEB_HOSTS`. The port is
+    ignored. This refuses a DNS-rebinding page, which still sends its own name.
+  - `/ws/*` and every POST require the secret in `<root>/state/web-token` (mode 0600, created at
+    first start, `--token-file` / `HIVE_WEB_TOKEN_FILE` to move it), sent as
+    `Authorization: Bearer <token>`. A browser WebSocket cannot set headers, so the page offers the
+    subprotocols `hive-terminal` and `hive-token.<base64url of the token>` and the server selects
+    `hive-terminal`. The token is never a cookie and never a query parameter.
+  - A request that carries an `Origin` must be same-origin with its `Host`.
+  - GET reads need no token: whoever can reach the port under a served name can read the dashboard.
+  - Not built: per-person accounts. Beekeeper names are labels; every holder of the token has the
+    same control. Processes running as `hive` can read the token; they already have that shell.
 
 ---
 

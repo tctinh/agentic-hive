@@ -70,6 +70,16 @@ in
         default = [ "tailscale0" ];
         description = "Interfaces on which the dashboard port is opened. Empty = localhost only in practice.";
       };
+      allowedHosts = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "hive.example.ts.net" "100.64.0.7" ];
+        description = ''
+          Names and addresses browsers use to reach the dashboard, besides
+          127.0.0.1 and localhost. Requests naming any other host are refused,
+          so list the tailnet name or address you open in the browser.
+        '';
+      };
     };
 
     claudeHooks = lib.mkOption {
@@ -155,7 +165,8 @@ in
         GIT_CONFIG_VALUE_0 = "*";
       };
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/hive-web --address 0.0.0.0 --port ${toString cfg.web.port}";
+        ExecStart = "${cfg.package}/bin/hive-web --address 0.0.0.0 --port ${toString cfg.web.port}"
+          + lib.concatMapStrings (host: " --allow-host ${lib.escapeShellArg host}") cfg.web.allowedHosts;
         User = "hive";
         Group = "hive";
         AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];

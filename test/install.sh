@@ -68,6 +68,7 @@ check "init unit has no placeholders" no_placeholder "$init_unit"
 check "web unit has no placeholders" no_placeholder "$web_unit"
 check "init unit sets UMask=0002" grep -q 'UMask=0002' "$init_unit"
 check "web unit serves --port 8080" grep -q -- '--port 8080' "$web_unit"
+check "web unit binds loopback and lists no extra host" grep -q -- 'hive-web --address 127.0.0.1 --port 8080$' "$web_unit"
 check "web unit runs as User=hive" grep -q 'User=hive' "$web_unit"
 check "web unit drops unused CAP_NET_BIND_SERVICE" bash -c '! grep -q CAP_NET_BIND_SERVICE "$1"' _ "$web_unit"
 

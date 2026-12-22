@@ -165,7 +165,10 @@ Trusted human collaborators can choose a browser-local Beekeeper name. Room
 posts and member prompts carry that identity; named mentions and notification
 dismissals remain personal. Human profiles live under `beekeepers/`, separate
 from agent nests, so `@all` never launches a human as a member. Names are labels;
-tailnet membership and network rules control who can reach the dashboard.
+tailnet membership and network rules control who can reach the dashboard. It
+answers only to the host names it was started with, and its terminals and every
+change require a secret token kept in a 0600 file on the host. Reading requires
+only reaching it.
 
 Members may have a public name and explicit project/team membership in their
 local state. Renaming preserves the session/nest identity. A project/team

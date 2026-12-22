@@ -371,7 +371,7 @@ installed service runs its shell as the non-root `hive` user.
 ### Several Beekeepers, each with a name
 
 Invite collaborators to your Tailscale network and give them Hive's private
-address. Click **Set your name** in the dashboard; the browser remembers it,
+address and the dashboard token. Click **Set your name** in the dashboard; the browser remembers it,
 and **Change** lets you rename it later. Room posts and the member prompt bar
 identify the sender as `beekeeper-<name>`, so agents can distinguish who asked
 for what. Earlier messages keep their original author.
@@ -383,10 +383,12 @@ a person never wakes a harness.
 
 ![Changeable Beekeeper name in the dashboard](docs/dashboard-beekeeper-name.png)
 
-Access remains controlled by your tailnet and its network rules. These names
-are labels for trusted collaborators, not verified accounts. Use distinct names.
-No GitHub OAuth App, login database, or additional access-management page is
-needed. Terminal typing remains the harness's native input; use Room or the
+Reaching the dashboard is controlled by your tailnet and its network rules, and
+changing anything through it needs the dashboard token (see
+[Dashboard access](install/README.md#dashboard-access)); add the name or address
+collaborators open with `--allow-host`. These names are labels for trusted
+collaborators who share that token, not verified accounts. Use distinct names.
+No GitHub OAuth App or login database is needed. Terminal typing remains the harness's native input; use Room or the
 prompt bar when you want an instruction to carry your name.
 
 ### Rename members and address a team in the shared Room
@@ -458,8 +460,11 @@ hive-launch moss opencode /srv/hive/projects/my-project
 hive-launch fern antigravity /srv/hive/projects/my-project
 ```
 
-The dashboard defaults to `127.0.0.1:8080`. Anyone who can reach it can use its
-member controls and terminals, so restrict access to trusted viewers. Members
+The dashboard defaults to `127.0.0.1:8080` and answers only to the host names it
+was started with (`--allow-host` adds one). Anyone who can reach it can read it.
+Terminals and every change also need its token: `sudo -u hive -i hive-web
+--print-token` prints it and the browser asks for it once. See
+[Dashboard access](install/README.md#dashboard-access). Members
 run as the non-root `hive` user; the Beekeeper keeps root authority.
 
 ## Quick start on Arch Linux (AUR)
@@ -485,7 +490,8 @@ sudo chmod 0440 /etc/sudoers.d/agentic-hive
 sudo systemctl enable --now hive-web.service
 ```
 
-Change the dashboard address or port with `systemctl edit hive-web`. A host
+Change the dashboard address or port with `systemctl edit hive-web`; add the
+names browsers use for it there too (`Environment=HIVE_WEB_HOSTS=name,address`). A host
 already set up with `install/hive-install` should first run
 `sudo install/hive-install --beekeeper "$USER" --uninstall --keep-account`.
 This keeps the `hive` account that owns `/srv/hive`. Without

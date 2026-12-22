@@ -118,7 +118,7 @@ if [[ ${1:-} == --run ]]; then
       # omp keeps a session under its ID. Name the conversation up front so the
       # member has an identity before its first prompt; --session-id also opens
       # an existing session, which is how hive-member resumes.
-      if ! sid=$(option_value --session-id "$@"); then
+      if ! sid=$(option_value --session-id "" "$@"); then
         if option_value --continue -c "$@" >/dev/null || option_value --resume -r "$@" >/dev/null ||
           option_value --restore "" "$@" >/dev/null; then
           sid=""

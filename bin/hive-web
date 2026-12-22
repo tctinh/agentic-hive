@@ -3,6 +3,7 @@
 
     hive-web [--address 127.0.0.1] [--port 8080] [--allow-host NAME]...
     hive-web --print-token
+    hive-web --assistant [--port 8090] [--allow-host NAME]...
 
 Access (install/README.md, "Dashboard access"): every request must name a
 host this dashboard serves (127.0.0.1, localhost, the bind address, and each
@@ -26,6 +27,11 @@ POST /api/shells     List the Beekeeper's host shells, open one more, end one
 /ws/assistant         the assistant's terminal (hive-assistant --dashboard)
 
 Runs as the unprivileged hive user. Telemetry is a hint; process state wins.
+
+--assistant is another, much smaller server, for the Beekeeper's own account:
+one page and one terminal, on that account's hive-assistant session. It serves
+nothing of the Hive, and its token cannot be turned off ("hive-assistant web on"
+sets it up; docs/assistant.md says why it is separate).
 """
 
 import argparse
@@ -42,6 +48,7 @@ import pwd
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -95,6 +102,10 @@ TOKEN_FILE = None  # main() may set it; otherwise HIVE_WEB_TOKEN_FILE or <root>/
 # --no-token / HIVE_WEB_TOKEN=off: the Beekeeper protects the dashboard elsewhere (an access
 # policy in front of it). Only the token check goes; host names and the origin check stay.
 TOKEN_DISABLED = False
+# hive-web --assistant: this process belongs to the Beekeeper's own account and
+# serves only their assistant. The dashboard is told where that is by ASSISTANT_URL.
+OWN_ASSISTANT = False
+ASSISTANT_URL = ""
 TOKEN_MIN_LENGTH = 16
 WS_PROTOCOL = "hive-terminal"
 WS_TOKEN_PREFIX = "hive-token."
@@ -125,6 +136,16 @@ def configured_host(name):
     if not host:
         raise ValueError(f"not a host name or address: {name!r}")
     return host
+
+
+def configured_url(value):
+    """--assistant-url / HIVE_ASSISTANT_URL: the page the Assistant button opens."""
+    value = value.strip()
+    parts = urlparse(value)
+    if value and (parts.scheme not in ("http", "https") or not authority_host(parts.netloc)
+                  or not re.fullmatch(r"[!-~]+", value) or re.search(r"[\"'<>\\]", value)):
+        raise ValueError(f"not a web address for the assistant: {value!r} (expected https://<name>/)")
+    return value
 
 
 def account(uid):
@@ -464,9 +485,28 @@ def assistant_command():
     """The dashboard's assistant terminal. hive-assistant --dashboard starts
     or attaches its tmux session on the shared account, and prints its own
     errors into the terminal the Beekeeper is looking at."""
+    if OWN_ASSISTANT:
+        return own_assistant_command()
     command = ["env", "-u", "TMUX", "-u", "TMUX_PANE", f"HIVE_ROOT={HIVE_ROOT}",
                str(BIN_DIR / "hive-assistant"), "--dashboard"]
     return hive_user_prefix() + command, f"={ASSISTANT_SESSION}"
+
+
+def own_assistant_command():
+    """The terminal of hive-web --assistant: hive-assistant on this account,
+    started through the login shell. systemd starts this process with a bare
+    PATH; the account's first tmux server would keep it, and claude or omp would
+    not be found. No session name is returned: the tmux client follows the size
+    of its own terminal, so a phone does not leave the session phone-sized for a
+    terminal that attaches later."""
+    shell = pwd.getpwuid(os.getuid()).pw_shell
+    if os.path.basename(shell) not in ("bash", "zsh", "fish", "ksh", "dash", "sh") or not os.access(shell, os.X_OK):
+        shell = "/bin/sh"
+    # A startup file may set these for the account's own use: what this service was given wins.
+    given = [f"{name}={os.environ[name]}" for name in ("HIVE_USER", "HIVE_SHARE", "HIVE_ASSISTANT_HOME") if os.environ.get(name)]
+    command = ["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "HIVE_MEMBER", f"HIVE_ROOT={HIVE_ROOT}", *given,
+               str(BIN_DIR / "hive-assistant")]
+    return [shell, "-l", "-c", "exec " + " ".join(shlex.quote(part) for part in command)], None
 
 
 class TerminalBridge:
@@ -895,6 +935,7 @@ def state(viewer=None):
         "runtime": {"executable": str(Path(__file__).resolve()), "share": str(SHARE)},
         "token_required": not TOKEN_DISABLED,
         "assistant_terminal": (BIN_DIR / "hive-assistant").is_file(),
+        "assistant_url": ASSISTANT_URL,
         "now": datetime.now().astimezone().isoformat(timespec="seconds"),
         "generation": generation,
         "host": host(),
@@ -1487,6 +1528,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
         actor = browser_beekeeper(self.headers)
+        if OWN_ASSISTANT:
+            actor = {"member": WEB_MEMBER, "named": False}  # the session has a Hive name of its own
+            print(f"hive-web: assistant terminal opened ({self.headers.get('Cf-Connecting-Ip') or self.client_address[0]})", flush=True)
         if host_shell:
             command, session_name = host_shell_command(actor["member"] if actor["named"] else None, cwd, shell_number)
         bridge = TerminalBridge(command, mode, self.request, session_name, cwd, actor=actor["member"] if actor["named"] else None)
@@ -1501,6 +1545,64 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass  # polled every few seconds; keep the journal quiet
+
+
+class AssistantHandler(Handler):
+    """hive-web --assistant: the Beekeeper's own assistant and nothing else.
+
+    What opens here can do what the Beekeeper's account can, often as root. So
+    this server shows no text an agent wrote, serves no file, changes nothing in
+    the Hive, and every route is named here: one that is added to the dashboard
+    does not appear by itself."""
+
+    STATIC = ("/static/", "/favicon.ico", "/healthz")
+
+    def do_GET(self):
+        if self._host_refused():
+            return
+        url = urlparse(self.path)
+        if url.path == "/ws/assistant":
+            self.handle_websocket(url)
+        elif url.path in ("/", "/index.html"):
+            initial = json.dumps({"assistant_only": True, "token_required": True,
+                                  "account": account(os.getuid()), "hostname": os.uname().nodename})
+            page = (SHARE / "dashboard.html").read_text()
+            page = page.replace("/*__INITIAL_STATE__*/null", initial.replace("</", "<\\/"), 1)
+            # No other page may put this one in a frame and place its own buttons over it.
+            self._send(200, page, "text/html; charset=utf-8",
+                       (("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'"),
+                        ("Referrer-Policy", "no-referrer")))
+        elif url.path == "/manifest.webmanifest":
+            self._send(200, json.dumps({**WEB_MANIFEST, "name": "Hive assistant", "short_name": "Assistant"}),
+                       "application/manifest+json")
+        elif url.path.startswith(self.STATIC):
+            super().do_GET()
+        else:
+            self._send(404, "not found\n", "text/plain")
+
+    def do_POST(self):
+        if self._host_refused() or self._control_refused():
+            return
+        if self.path == "/api/auth":
+            self._send(200, json.dumps({"ok": True}), "application/json")
+        else:
+            self._send(404, json.dumps({"ok": False, "error": "not found"}), "application/json")
+
+    do_HEAD = do_GET
+
+
+def assistant_folder():
+    """hive-assistant's private folder on this account, closed to everyone else."""
+    folder = Path(os.environ.get("HIVE_ASSISTANT_HOME")
+                  or Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "hive-assistant")
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    folder = folder.resolve()
+    if folder == HIVE_ROOT.resolve() or HIVE_ROOT.resolve() in folder.parents:
+        raise ValueError(f"the assistant's folder must be outside {HIVE_ROOT}, where every agent can write: {folder}")
+    if folder.stat().st_uid != os.geteuid():
+        raise ValueError(f"{folder} belongs to {account(folder.stat().st_uid)}; the assistant's folder must be your own")
+    folder.chmod(0o700)
+    return folder
 
 
 def room_dispatch_worker(stop):
@@ -1525,11 +1627,17 @@ def quota_refresh_worker(stop):
 
 
 def main():
-    global TOKEN_FILE, TOKEN_DISABLED
+    global TOKEN_FILE, TOKEN_DISABLED, OWN_ASSISTANT, ASSISTANT_URL
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--address", default=os.environ.get("HIVE_WEB_ADDRESS", "127.0.0.1"),
                     help="bind address (default 127.0.0.1, or HIVE_WEB_ADDRESS)")
-    ap.add_argument("--port", type=int, default=int(os.environ.get("HIVE_WEB_PORT", "8080")))
+    ap.add_argument("--port", type=int, help="default 8080 or HIVE_WEB_PORT; with --assistant 8090")
+    ap.add_argument("--assistant", action="store_true",
+                    help="serve only this account's own hive-assistant terminal, always behind its token; "
+                         "for the Beekeeper's account, never the agents' one (set up by: hive-assistant web on)")
+    ap.add_argument("--assistant-url", default=os.environ.get("HIVE_ASSISTANT_URL", ""), metavar="URL",
+                    help="where the Beekeeper's --assistant page is reached; the dashboard's Assistant button "
+                         "then opens it (also HIVE_ASSISTANT_URL)")
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="another name or address browsers use for this dashboard, such as its tailnet name; "
                          "repeatable (also HIVE_WEB_HOSTS, comma separated). 127.0.0.1, localhost and the "
@@ -1544,6 +1652,8 @@ def main():
                     help="print the dashboard token, creating it when missing, and exit")
     ap.add_argument("--dump", action="store_true", help="print one /api/state snapshot and exit")
     a = ap.parse_args()
+    if a.port is None:
+        a.port = 8090 if a.assistant else int(os.environ.get("HIVE_WEB_PORT", "8080"))
     if a.dump:
         time.sleep(0.3)
         print(json.dumps(state(), indent=2))
@@ -1556,17 +1666,45 @@ def main():
             names.append(a.address)
         ALLOWED_HOSTS.update(configured_host(n) for n in names)
         TOKEN_DISABLED = a.no_token or os.environ.get("HIVE_WEB_TOKEN", "").strip().lower() in ("off", "0", "no", "false")
+        ASSISTANT_URL = configured_url(a.assistant_url)
+        if a.assistant:
+            me, agents = account(os.getuid()), os.environ.get("HIVE_USER", "hive")
+            if me == agents:
+                raise ValueError(f"--assistant runs on the Beekeeper's own account, not on '{agents}': "
+                                 "every agent runs as that account and could use it")
+            if os.geteuid() == 0:
+                raise ValueError("--assistant runs as yourself, not as root; the assistant uses sudo when it needs it")
+            if TOKEN_DISABLED:
+                raise ValueError("--assistant always needs its token: any agent on this machine can reach its port")
+            OWN_ASSISTANT = True
+            TOKEN_FILE = a.token_file or assistant_folder() / "web-token"
+            if not (os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG")):
+                os.environ["LANG"] = "C.UTF-8"  # tmux draws lines and accents as "_" without a UTF-8 locale
         token = read_token(create=True)
     except ValueError as error:
         ap.exit(1, f"hive-web: {error}\n")
     if a.print_token:
         print(token)
+        if a.assistant:
+            pages = [f"https://{configured_host(n)}/" for n in names if configured_host(n) not in LOOPBACK_HOSTS]
+            print("hive-web: this key opens a terminal with everything your account can do. Open the link once in\n"
+                  "each browser of yours, or paste the key when the page asks for it:\n"
+                  + "\n".join(f"  {page}#token={token}" for page in pages or [f"http://127.0.0.1:{a.port}/"]), file=sys.stderr)
+            return
         shown = "127.0.0.1" if a.address in ("", "0.0.0.0", "::") else f"[{a.address}]" if ":" in a.address else a.address
         print("hive-web: paste the token above when the dashboard asks for it, or open this once in each\n"
               "browser (with your own dashboard address in front if it differs):\n"
               f"  http://{shown}:{a.port}/#token={token}", file=sys.stderr)
         return
-    srv = ThreadingHTTPServer((a.address, a.port), Handler)
+    srv = ThreadingHTTPServer((a.address, a.port), AssistantHandler if a.assistant else Handler)
+    if a.assistant:
+        print(f"hive-web: the assistant of {account(os.getuid())} on http://{a.address}:{srv.server_port}/ for hosts "
+              f"{', '.join(sorted(ALLOWED_HOSTS))}; token file {token_path()}", flush=True)
+        try:
+            srv.serve_forever()  # no Room dispatch and no quota refresh: those are the dashboard's
+        finally:
+            srv.server_close()
+        return
     print(f"hive-web: serving {HIVE_ROOT} on http://{a.address}:{srv.server_port}/ for hosts "
           f"{', '.join(sorted(ALLOWED_HOSTS))}; "
           + ("token NOT required (--no-token): protect it in front" if TOKEN_DISABLED else f"token file {token_path()}"),

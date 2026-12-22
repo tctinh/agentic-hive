@@ -1,10 +1,12 @@
 # The Beekeeper's assistant
 
-`hive-assistant` gives the Beekeeper one helper that knows how to operate Hive. It is a
+`hive-assistant` gives the Beekeeper one helper that knows how to operate Hive and may
+work on the machine itself. It is a
 tmux session on the Beekeeper's own account, in a folder that holds an operating manual.
 Any agent program started there (Claude Code, omp, Codex, OpenCode, Antigravity, or
 another) reads the manual and can be asked in plain words: "add one more agent to the
-game workspace", "move claude-4 to tools", "why is omp-2 not answering".
+game workspace", "move claude-4 to tools", "why is omp-2 not answering", "set up this
+service from the guide in my home folder".
 
 ```sh
 hive-assistant claude        # start it with a program, or attach when it is running
@@ -12,21 +14,75 @@ hive-assistant               # a shell in the folder; type the program yourself
 hive-assistant status        # name, folder, manual, and whether sudo to hive works
 hive-assistant guide         # print the manual
 hive-assistant stop          # end the session; the folder and notes stay
+hive-assistant web on --host helper.example.org   # the same session in your browser
+hive-assistant web key       # the link that unlocks a browser
 ```
 
 Detach with Ctrl-b d. The session keeps running; `hive-assistant` comes back to it.
 
-It can run in two places. They share the manual and differ in what they may do:
+It can run on two accounts. They share the manual and differ in what they may do:
 
-| | In a terminal on your own account | From the dashboard |
+| | On your own account | On the agents' account |
 | --- | --- | --- |
-| How | `hive-assistant` | the **Assistant** button |
+| How | `hive-assistant` in a terminal, or its own page in the browser once set up | the dashboard's **Assistant** button while no own page is set up |
 | Runs as | you | `hive`, the account every agent shares |
 | Hive commands (add, move, stop, look, message) | yes | yes |
-| Root and your own files (restart the dashboard, install) | yes, through your sudo | no: it gives you the command to run |
+| Your files, Docker, your services, installing for your account | yes | no |
+| Root (restart the dashboard, install a package) | asks you for the password each time | no: it gives you the command to run |
 | Can agents type into it or change its manual | no | yes, and they gain nothing: it has their access |
 
-Most of this page is about the first. [From the dashboard](#from-the-dashboard) covers the second.
+Most of this page is about the first. [Without its own page](#without-its-own-page) covers the second.
+
+## In the browser
+
+```sh
+hive-assistant web on --host helper.example.org   # port 8090 unless --port says otherwise
+hive-assistant web key
+```
+
+The first command writes and starts a user service of your account,
+`hive-assistant-web.service` (`systemctl --user`, no root). It serves one page with one
+terminal, on `127.0.0.1`, and answers only to the names given with `--host`. The second
+prints a link that unlocks a browser; open it once in each of yours. `web` alone says
+whether it is on, `web off` removes it, and the session goes on either way.
+
+To reach it from elsewhere, send that name to `http://127.0.0.1:8090` in your tunnel or
+proxy, with its own access policy in front. Then tell the dashboard where it is and
+restart it; its **Assistant** button opens that page in a new tab from then on:
+
+```ini
+# sudo systemctl edit hive-web.service
+[Service]
+Environment=HIVE_ASSISTANT_URL=https://helper.example.org/
+```
+
+Why it is a server of its own and not a part of the dashboard: the dashboard is a program
+of the `hive` account, and so is every agent. Whatever the dashboard can open, an agent
+can open. So this one runs as you, and
+
+- its key is always required and cannot be turned off, unlike the dashboard's. The key is
+  in `~/.local/share/hive-assistant/web-token`, which only your account can read;
+- it needs a host name of its own. Under the dashboard's name, a page served by the
+  dashboard could use the key your browser remembers;
+- it shows nothing written by agents, serves no files and has no other route;
+- it refuses to start as `hive` or as root.
+
+Give the key only to a page at the address you chose. A dashboard that an agent tampered
+with could show a button to a look-alike page; yours asks for the key once per browser.
+
+## Commands as root
+
+The assistant has your permissions, not root's. For a command as root it runs
+`hive-assistant sudo <command>`: a pane opens below the conversation and shows the exact
+command, and `sudo` asks you for the password there. An earlier password is never reused.
+Ctrl-C refuses. On an account whose `sudo` needs no password, the pane asks for `yes`.
+
+This is a rule in the manual plus your password, so two settings of the machine matter:
+
+- If your account may use `sudo` without a password, a program running as you does not
+  need the pane. `sudo -k; sudo -n true` prints an error when a password is needed.
+- Membership in the `docker` group is as good as root without a password. The manual
+  forbids using Docker that way; only leaving the group prevents it.
 
 ## What it needs
 
@@ -61,13 +117,14 @@ How each program gets the manual:
 
 Every agent runs as the shared `hive` account. Agents can read each other's files and
 type into each other's terminals. The assistant is different on purpose: it runs as the
-Beekeeper, who can act as `hive` and often as root. Four rules follow.
+Beekeeper, who can act as `hive` and, with a password, as root. Four rules follow.
 
 1. **It starts only on the Beekeeper's account.** `hive-assistant` refuses to run as
    `hive`. The dashboard runs as `hive` too, so it cannot reach this session: anything
-   it could reach, every agent could. From a phone, use an SSH app to the Beekeeper's
-   account and run `hive-assistant`; tmux keeps the session between visits. (The
-   dashboard's own assistant is a second session with less access, described below.)
+   it could reach, every agent could. From a phone, use its own page (above), or an SSH
+   app to the Beekeeper's account; tmux keeps the session between visits. Do not reach
+   it by `ssh` from a dashboard **Host shell**: that shell is on the agents' account, and
+   agents can type into it.
 2. **Its instructions sit where no agent can write.** The folder is outside the Hive
    tree, owned by the Beekeeper and closed to group and others; a folder inside
    `$HIVE_ROOT` is refused. The manual is rewritten from the installed copy at every
@@ -91,21 +148,21 @@ agent that removed it could make Hive try to start an agent under the assistant'
 It could not reach the assistant's own session: that protection is the environment
 variable and the account, which agents cannot change.
 
-## From the dashboard
+## Without its own page
 
-The dashboard's **Assistant** button, and **Open here** on the assistant's card, open a
-terminal on `hive-assistant --dashboard`: a tmux session `beekeeper-assistant` on the
+While `HIVE_ASSISTANT_URL` is not set, the dashboard's **Assistant** button, and **Open
+here** on the assistant's card, open a terminal on `hive-assistant --dashboard`: a tmux session `beekeeper-assistant` on the
 `hive` account, in `~hive/.local/share/hive-assistant`, with the same manual. Type
 `claude`, `omp` or another program there. Closing the window leaves it running, like a
 host shell.
 
-The dashboard is a program of the `hive` account, and so is every agent. A way from the
-dashboard into a session on your account would be a way for every agent, so there is
-none. This assistant is made safe the other way round: it has no access to lose.
+This assistant is made safe the other way round: it has no access to lose. It can run the
+Hive, and it cannot work on the machine.
 
 - The manual it gets starts by saying so: it runs on the shared account, it leaves out
   `sudo -u hive`, it cannot use `sudo`, and for anything that needs root or your own
-  account it gives you the exact command to run yourself.
+  account it gives you the exact command to run yourself. When the whole task is work on
+  the machine, it says at the start that this belongs to the assistant on your account.
 - Rules 3 and 4 above still hold: Hive does not prompt it, wake it or feed it Room text,
   and `@all` skips it.
 - Rules 1 and 2 do not: agents can write its folder and type into its terminal. They
@@ -121,7 +178,8 @@ Both assistants use the name `assistant` unless you chose another for your own w
 
 Looking at the Hive, adding an agent to a workspace, giving it work, moving it, stopping
 and starting it, renaming and removing it, workspaces, stuck deliveries and claims, the
-few actions Hive keeps for the owner, the dashboard, what to ask before doing, and where
+few actions Hive keeps for the owner, work on the machine and how root is asked for, the
+dashboard, what to ask before doing, and where
 files are. `test/assistant.py` runs the manual's recipes on a temporary Hive and checks
 that every command and option it names exists.
 

@@ -262,6 +262,15 @@
   .m .assistant-note { margin: 8px 0; font-size: 13px; line-height: 1.45; color: var(--muted, inherit); overflow-wrap: anywhere; }
   .m .assistant-note code { font-family: var(--mono); font-weight: 600; white-space: nowrap; }
   @media (pointer: coarse) { .m.assistant .action-row button { min-height: 44px; padding: 0 16px; } }
+  /* hive-web --assistant: the same page file, showing only this and the terminal. */
+  .assistant-home { box-sizing: border-box; min-height: 100vh; min-height: 100dvh; padding: 24px 16px; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px; text-align: center; }
+  .assistant-home[hidden] { display: none; }
+  .assistant-home h1 { margin: 0; font-size: 22px; }
+  .assistant-home p { margin: 0; max-width: 46ch; font-size: 14px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+  .assistant-home b { font-family: var(--mono); color: var(--ink); }
+  .assistant-home button { min-height: 48px; padding: 0 24px; border: 0; border-radius: 10px; background: var(--accent); color: #000;
+    font-weight: 700; font-size: 16px; font-family: inherit; cursor: pointer; touch-action: manipulation; }
   .action-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .action-row button { font: inherit; font-size: 12px; cursor: pointer; padding: 5px 9px;
     background: var(--chip); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; }
@@ -415,7 +424,7 @@
       · room generation <b id="gen">–</b> · updated <span id="updated">–</span>
       <span class="stale-msg">· connection lost, retrying</span></span>
     <button class="top-action" id="shell-button" onclick="openTerminal(null)" title="Shells on this machine, as the hive user. Open as many as you need; each keeps running when you close it">Host shell</button>
-    <button class="top-action" id="assistant-button" onclick="openAssistant()" title="Your Hive helper: start claude, omp or another program in it and ask it to add, move or stop agents" hidden>Assistant</button>
+    <button class="top-action" id="assistant-button" onclick="openAssistant()" title="" hidden>Assistant</button>
     <button class="top-action" id="attention-link" onclick="showAttention()" hidden>For you</button>
     <button class="top-action" id="mention-alerts" onclick="enableMentionAlerts()">Enable mention alerts</button>
     <button class="top-action" id="identity-button" onclick="openIdentity()">Set your name</button>
@@ -541,10 +550,10 @@
 <dialog id="token-dialog" class="profile-dialog" aria-labelledby="token-title">
   <form id="token-form">
     <h2 id="token-title">Dashboard token</h2>
-    <p>Reading needs no token. Terminals, messages and every other change need the secret kept on the Hive host. This browser remembers it.</p>
+    <p id="token-why">Reading needs no token. Terminals, messages and every other change need the secret kept on the Hive host. This browser remembers it.</p>
     <label for="token-value">Token</label>
     <input id="token-value" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
-    <p>On the host, <b>sudo -u hive hive-web --print-token</b> prints it.</p>
+    <p id="token-how">On the host, <b>sudo -u hive hive-web --print-token</b> prints it.</p>
     <div class="feedback" id="token-feedback" role="status"></div>
     <div class="action-row"><button id="token-save" type="submit">Unlock</button><button type="button" onclick="$('token-dialog').close()">Cancel</button></div>
   </form>
@@ -562,6 +571,14 @@
     <div class="action-row"><button id="member-save" type="submit">Save</button><button type="button" onclick="$('member-dialog').close()">Cancel</button></div>
   </form>
 </dialog>
+
+<main id="assistant-home" class="assistant-home" hidden>
+  <img src="/static/hive-icon.svg" alt="" width="56" height="56">
+  <h1>Hive assistant</h1>
+  <p>It works as <b id="assistant-account"></b> and can do what that account can. Commands as root ask you first.</p>
+  <button type="button" id="assistant-enter" onclick="openAssistant()">Open the assistant</button>
+  <p>It keeps running when you close this page.</p>
+</main>
 
 <div id="term-modal" class="term-modal" style="display:none">
   <div class="term-backdrop" onclick="closeTerminal()"></div>
@@ -679,6 +696,7 @@ $("token-form").addEventListener("submit", async event => {
 // Every POST carries the token; a refusal asks for it once and retries.
 // The server says when it does not use a token (hive-web --no-token).
 let tokenRequired = true;
+let assistantPage = null;  // set on hive-web --assistant: whose account, on which machine
 window.fetch = async (input, init = {}) => {
   if (String(init.method || "GET").toUpperCase() !== "POST" || !tokenRequired) return plainFetch(input, init);
   const send = () => plainFetch(input, dashboardToken()
@@ -869,6 +887,7 @@ async function openDevlogSource() {
   await openFolder(path.slice(0, path.lastIndexOf("/"))); openFile(path);
 }
 function routeDashboard() {
+  if (assistantPage) return;
   const hash = location.hash.slice(1);
   if (hash.startsWith("devlog=")) {
     try { openDevlog(decodeURIComponent(hash.slice(7))); }
@@ -1007,8 +1026,9 @@ function renderMembers(everyone) {
     // nothing to wake, restart or open from the dashboard.
     if (m.assistant) return `<div class="m assistant" data-member-card="${esc(m.member)}">
       <div class="top"><span class="name">${esc(m.name || m.member)}</span><span class="badge">assistant</span></div>
-      <p class="assistant-note">Your own helper, not an agent session: Hive never sends it messages or types into it. Opened here it runs on the agents' account, without sudo. For full access run <code>hive-assistant</code> in a terminal on your own account.</p>
-      ${dashboardData?.assistant_terminal ? '<div class="action-row"><button type="button" data-open-assistant title="Open the assistant in a terminal here">Open here</button></div>' : ""}
+      <p class="assistant-note">Your own helper, not an agent session: Hive never sends it messages or types into it. ${dashboardData?.assistant_url ? "It opens on its own page and works as your account." : "Opened here it runs on the agents' account, without sudo. For work on the machine run"} ${dashboardData?.assistant_url ? "In a terminal:" : ""} <code>hive-assistant</code> in a terminal on your own account.</p>
+      ${dashboardData?.assistant_url ? '<div class="action-row"><button type="button" data-open-assistant title="Open your assistant in a new tab">Open</button></div>'
+        : dashboardData?.assistant_terminal ? '<div class="action-row"><button type="button" data-open-assistant title="Open the assistant in a terminal here">Open here</button></div>' : ""}
       <div class="last-room"><b>Last Room message</b> · ${last ? ago(last.ts) : "none yet"}<br>${last ? esc(last.body.slice(0, 220)) : "No message from the assistant in the Room tail."}</div>
     </div>`;
     return `<div class="m ${esc(m.state)}" data-member-card="${esc(m.member)}">
@@ -1457,7 +1477,10 @@ function render(d) {
   dashboardData = d;
   tokenRequired = d.token_required !== false;
   $("token-button").hidden = !tokenRequired || Boolean(dashboardToken());
-  $("assistant-button").hidden = !d.assistant_terminal;
+  $("assistant-button").hidden = !(d.assistant_url || d.assistant_terminal);
+  $("assistant-button").title = d.assistant_url
+    ? "Your assistant on your own account, on its own page: agents, workspaces, and work on this machine"
+    : "An assistant for agents and workspaces. It runs on the agents' account: no sudo, no Docker, none of your files";
   $('identity-button').textContent=d.viewer?.named ? `Beekeeper: ${d.viewer.name} · Change` : 'Set your name';
   const h = d.host;
   $("host-name").textContent = h.hostname + " · " + d.hive_root;
@@ -2026,11 +2049,30 @@ function termState(state) {
 
 function termTitle() {
   $("term-member-name").textContent = termKind === "member" ? memberName(activeMember)
-    : termKind === "assistant" ? "Hive assistant (hive user)" : `Host shell ${shellNumber} (hive user)`;
+    : termKind === "assistant" ? (assistantPage ? `Assistant (${assistantPage.account}@${assistantPage.hostname})` : "Hive assistant (hive user, no sudo)") : `Host shell ${shellNumber} (hive user)`;
   $("term-badge").textContent = termKind === "member" ? "MEMBER" : termKind === "assistant" ? "ASSISTANT" : "SHELL";
 }
 
-function openAssistant() { openTerminal(null, "assistant"); }
+function openAssistant() {
+  const own = !assistantPage && dashboardData?.assistant_url;
+  // noopener: that page may do far more than this one, so this one keeps no hold on its tab.
+  if (own) window.open(own, "_blank", "noopener");
+  else openTerminal(null, "assistant");
+}
+
+// hive-web --assistant serves this file for one terminal on the Beekeeper's own account.
+function startAssistantPage(d) {
+  assistantPage = d;
+  document.title = "Hive assistant";
+  $("app").style.display = "none";
+  $("assistant-home").hidden = false;
+  $("assistant-account").textContent = `${d.account}@${d.hostname}`;
+  $("token-title").textContent = "Assistant key";
+  $("token-why").textContent = "This opens a terminal that can do everything your account can. This browser remembers the key.";
+  $("token-how").innerHTML = "In a terminal on your own account, <b>hive-assistant web key</b> prints it.";
+  // With a mouse there is nothing to wait for. On a phone the tap is what allows full screen.
+  if (dashboardToken() && !matchMedia("(pointer: coarse)").matches) openAssistant();
+}
 
 // Host shells. Each is its own tmux session on the hive account, so it keeps
 // running when this window closes. The strip above the terminal lists them,
@@ -2432,9 +2474,12 @@ function hideTerminal() {
 }
 
 const initial = /*__INITIAL_STATE__*/null;
-routeDashboard();
-if (initial) render(initial);
-setTimeout(tick, initial ? 3000 : 0);
+if (initial?.assistant_only) startAssistantPage(initial);
+else {
+  routeDashboard();
+  if (initial) render(initial);
+  setTimeout(tick, initial ? 3000 : 0);
+}
 </script>
 </body>
 </html>

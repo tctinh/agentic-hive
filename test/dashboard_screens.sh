@@ -18,10 +18,11 @@ port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); 
 WEB=$(port)
 iso=(env -i HOME="$E/home" PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=xterm-256color
      TMUX_TMPDIR="$E/tmux" TMPDIR="$E/tmp" HIVE_ROOT="$E/hive" HIVE_SHARE="$repo/share" HIVE_BIN_DIR="$repo/bin" HIVE_USER="$(id -un)")
-webpid="" ffpid=""
+webpid="" ffpid="" doorpid=""
 cleanup() {
   [[ -z $ffpid ]] || kill "$ffpid" 2>/dev/null
   [[ -z $webpid ]] || kill "$webpid" 2>/dev/null
+  [[ -z $doorpid ]] || kill "$doorpid" 2>/dev/null
   "${iso[@]}" tmux kill-server 2>/dev/null  # the shells and the assistant this run opened, on its own tmux socket
   wait 2>/dev/null
   rm -rf "$E"
@@ -57,6 +58,15 @@ webpid=$!
 for _ in $(seq 1 100); do curl -s -o /dev/null "http://127.0.0.1:$WEB/healthz" && break; sleep 0.2; done
 curl -s -o /dev/null "http://127.0.0.1:$WEB/healthz" || { tail -5 "$E/web.log"; echo "FAIL: hive-web did not start"; exit 1; }
 token=$("${iso[@]}" python3 "$repo/bin/hive-web" --print-token 2>/dev/null)
+# The Beekeeper's own assistant page: the same file from hive-web --assistant,
+# which takes this account for the Beekeeper's when the agents' one has another name.
+DOOR=$(port)
+door=("${iso[@]}" HIVE_USER=the-agents-account python3 "$repo/bin/hive-web" --assistant --port "$DOOR")
+key=$("${door[@]}" --print-token 2>/dev/null)
+"${door[@]}" >"$E/door.log" 2>&1 &
+doorpid=$!
+for _ in $(seq 1 100); do curl -s -o /dev/null "http://127.0.0.1:$DOOR/healthz" && break; sleep 0.2; done
+curl -s -o /dev/null "http://127.0.0.1:$DOOR/healthz" || { tail -5 "$E/door.log"; echo "FAIL: hive-web --assistant did not start"; exit 1; }
 shots=${HIVE_SCREENSHOTS:-}
 [[ -z $shots ]] || mkdir -p "$shots"
 
@@ -73,7 +83,7 @@ screens() {  # screens <coarse|fine> <WxH>...
   if ! curl -s -o /dev/null "http://127.0.0.1:$bidi/"; then
     echo "SKIP: headless firefox did not start here"; tail -2 "$E/ff.log"; kill "$ffpid" 2>/dev/null; ffpid=""; exit 0
   fi
-  timeout 420 node --input-type=module - "$bidi" "http://127.0.0.1:$WEB" "$token" "$pointer" "$shots" "$@" <<'JS'
+  DOOR="http://127.0.0.1:$DOOR" DOOR_KEY="$key" DOOR_NAME="$(id -un)@$(uname -n)" timeout 420 node --input-type=module - "$bidi" "http://127.0.0.1:$WEB" "$token" "$pointer" "$shots" "$@" <<'JS'
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 const [,, bidiPort, base, token, pointer, shotDir, ...sizes] = process.argv;
@@ -216,13 +226,43 @@ for (const size of sizes) {
   // The assistant: its own button and its own session, apart from the shells.
   assert.ok(await json('!$("assistant-button").hidden && $("assistant-button").getClientRects().length > 0'), `${at}: no Assistant button`);
   await evaluate('$("assistant-button").click(); 1');
-  assert.ok(await until(connected('Hive assistant (hive user)'), 30000), `${at}: the assistant did not open: ${await why()}`);
+  assert.ok(await until(connected('Hive assistant (hive user, no sudo)'), 30000), `${at}: the assistant did not open: ${await why()}`);
   assert.ok(await json('$("term-tabs").hidden'), `${at}: shell tabs shown on the assistant`);
   assert.ok(await until(`${screenText}.includes("Start an agent program here")`, 20000), `${at}: the assistant's terminal shows: ${(await json(screenText)).trim().slice(-300)}`);
   await shot(`${pointer}-${size}-assistant-terminal`);
   await evaluate('closeTerminal(); 1');
   assert.ok(await until('$("term-modal").style.display === "none"'), `${at}: the assistant's window did not close`);
-  console.log(`ok   ${at}: Room tabs, unlock prompt, host shells and assistant fit${touch ? ', finger-sized' : ''}; ${feed}px of messages, ${Math.round(term.area.height)}px of terminal`);
+  // Told where the Beekeeper's own page is, the dashboard opens that one, in a tab it keeps no hold on.
+  const opened = await json('(() => { const real = window.open, calls = []; window.open = (...a) => { calls.push(a); }; dashboardData.assistant_url = "https://helper.example.org/"; $("assistant-button").click(); window.open = real; return {calls, terminal: $("term-modal").style.display}; })()');
+  assert.deepEqual(opened, {calls: [['https://helper.example.org/', '_blank', 'noopener']], terminal: 'none'}, at);
+  // That page on this screen: one button, the key asked for once, then the terminal.
+  const door = process.env.DOOR;
+  await go(door + '/');
+  await evaluate('localStorage.clear(); 1');
+  await go(door + '/');
+  const home = await json('({app: $("app").getClientRects().length, home: $("assistant-home").getClientRects().length, text: $("assistant-home").textContent, title: document.title, terminal: $("term-modal").style.display})');
+  assert.deepEqual([home.app, home.home, home.title, home.terminal], [0, 1, 'Hive assistant', 'none'], `${at}: ${JSON.stringify(home)}`);
+  assert.ok(home.text.includes(process.env.DOOR_NAME), `${at}: ${home.text}`);
+  fits(await measure(['assistant-home', 'assistant-enter']), `${at}, the assistant's page`);
+  await shot(`${pointer}-${size}-own-page`);
+  await evaluate('$("assistant-enter").click(); 1');
+  assert.ok(await until('$("token-dialog").open'), `${at}: the assistant's page did not ask for its key`);
+  assert.match(await json('$("token-dialog").textContent'), /hive-assistant web key/, at);
+  fits(await measure(['token-dialog', 'token-value', 'token-save']), `${at}, the assistant's key`);
+  await evaluate(`$("token-value").value = ${JSON.stringify(token)}; $("token-form").requestSubmit(); 1`);
+  assert.ok(await until('/not accepted/.test($("token-feedback").textContent)'), `${at}: the dashboard's token must not open it`);
+  await evaluate(`$("token-value").value = ${JSON.stringify(process.env.DOOR_KEY)}; $("token-form").requestSubmit(); 1`);
+  assert.ok(await until(connected(`Assistant (${process.env.DOOR_NAME})`), 30000), `${at}: the assistant's own terminal did not open: ${await why()}`);
+  assert.ok(await until(`${screenText}.includes("Start an agent program here")`, 20000), `${at}: it shows: ${(await json(screenText)).trim().slice(-300)}`);
+  await evaluate(`sendTermInput("echo where-$HIVE_ASSISTANT_WHERE\\r"); 1`);
+  assert.ok(await until(`${screenText}.includes("where-own")`), `${at}: typing did not reach the Beekeeper's own session`);
+  const own = await json('(() => { const b = document.querySelector(".term-dialog").getBoundingClientRect(), a = $("term-container").getBoundingClientRect(); return {in: b.left >= -0.5 && b.right <= document.documentElement.clientWidth + 0.5 && b.top >= -0.5 && b.bottom <= innerHeight + 0.5, area: a.height, tabs: $("term-tabs").hidden}; })()');
+  assert.ok(own.in && own.tabs && own.area >= 150, `${at}: ${JSON.stringify(own)}`);
+  await shot(`${pointer}-${size}-own-terminal`);
+  await evaluate('closeTerminal(); 1');
+  assert.ok(await until('$("term-modal").style.display === "none" && $("assistant-home").getClientRects().length === 1'), `${at}: closing the terminal should show the page again`);
+  assert.deepEqual(await json('[...new Set(performance.getEntriesByType("resource").map(e => new URL(e.name).pathname).filter(p => p.startsWith("/api/")))]'), ['/api/auth'], `${at}: the assistant's page asked for more than its key check`);
+  console.log(`ok   ${at}: Room tabs, unlock prompt, host shells and both assistants fit${touch ? ', finger-sized' : ''}; ${feed}px of messages, ${Math.round(term.area.height)}px of terminal`);
 }
 await send('session.end', {}).catch(() => {});
 ws.close();

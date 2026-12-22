@@ -9,6 +9,13 @@
 #                          what the dashboard's Assistant button runs: the same
 #                          manual, in a session on the account the agents share
 #                          (see below).
+#   hive-assistant web [on [--host <name>]... [--port <n>] | off | key]
+#                          the same session in your browser: a small server of
+#                          its own on this account, always behind a key. "key"
+#                          prints the link that unlocks a browser.
+#   hive-assistant sudo <command> [args...]
+#                          for the assistant itself: shows you the command in a
+#                          pane, where sudo asks YOU for the password
 #   hive-assistant status  where it runs, under which name, with which manual
 #   hive-assistant guide   print the manual the assistant works from
 #   hive-assistant stop    end the session (its folder and notes stay)
@@ -18,10 +25,12 @@
 # knows how to operate Hive: ask it to add an agent to a workspace, move one,
 # restart one, and so on. Detach with Ctrl-b d.
 #
-# The dashboard runs as the agents' account and cannot reach your session, so
-# its Assistant button opens a second one there with --dashboard. That one
-# runs every Hive command, has no sudo, and sits where agents could type into
-# it: it can do nothing an agent cannot. status and stop take --dashboard too.
+# The dashboard runs as the agents' account and cannot reach your session. Once
+# "web on" is set up and the dashboard knows the address, its Assistant button
+# opens your session's own page. Until then it opens a second assistant there
+# with --dashboard: that one runs every Hive command, has no sudo and none of
+# your files, and sits where agents could type into it, so it can do nothing an
+# agent cannot. status and stop take --dashboard too.
 set -euo pipefail
 
 HIVE_ROOT="${HIVE_ROOT:-/srv/hive}"
@@ -76,6 +85,34 @@ EOF
   exec bash --rcfile "$PWD/.shellrc"
 fi
 
+# Inner mode: the pane where the Beekeeper allows one command as root.
+# -k makes sudo forget an earlier password, so every command is asked for.
+if [[ ${1:-} == --sudo-pane ]]; then
+  out=$2; shift 2
+  trap : INT
+  printf 'The assistant asks to run this as root:\n\n  %s\n\n' "$(printf '%q ' "$@")"
+  code=1
+  if sudo -k -n true 2>/dev/null; then # no password on this account: the question is asked here
+    read -r -p "Type yes to allow it, anything else to refuse: " answer || answer=""
+    [[ $answer == yes ]] && allowed=1 || allowed=0
+  else
+    printf 'Type your password to allow it, or Ctrl-C to refuse.\n'
+    allowed=1
+  fi
+  if ((allowed)); then
+    set +e
+    sudo -k -- "$@" 2>&1 | tee -i "$out/output"
+    code=${PIPESTATUS[0]}
+    set -e
+  else
+    echo "refused by the Beekeeper" | tee "$out/output"
+  fi
+  printf '%s\n' "$code" >"$out/status"
+  printf '\n[ended with status %s]\n' "$code"
+  sleep 2
+  exit 0
+fi
+
 # The manual with this assistant's own facts in front.
 guide() { # name
   [[ -f $GUIDE ]] || die "the manual is missing: $GUIDE"
@@ -95,14 +132,20 @@ EOF
   and type into this terminal. You have no more access than they have.
 - Wherever the manual shows \`sudo -u $HIVE_USER\`, leave it out: you already
   are that account.
-- You cannot use \`sudo\`. When a step needs root or the Beekeeper's own account
-  (restarting the dashboard, installing files), stop and give the Beekeeper the
-  exact command to run in a terminal of their own.
+- You cannot use \`sudo\`, Docker, or the Beekeeper's own files. When a step needs
+  root or their account (restarting the dashboard, installing files), stop and
+  give them the exact command to run in a terminal of their own.
+- When the whole task is work on the machine (installing software, a service, a
+  container), section 11 is not for you. Say so in your first answer, before you
+  start: that is a task for the assistant on their own account, \`hive-assistant\`
+  in their terminal. Offer to write down what you know for it.
 
 EOF
   else
     cat <<EOF
-- This account: \`$(id -un)\`. Every agent runs as the shared account \`$HIVE_USER\`.
+- This account: \`$(id -un)\`, the Beekeeper's own. You can do what they can do
+  here, except as root: that takes their password each time (section 11).
+  Every agent runs as the shared account \`$HIVE_USER\`.
 - Hive root: \`$HIVE_ROOT\` (\`\$HIVE_ROOT\` below).
 - This folder: \`$FOLDER\`. Only this account can read or write it.
 
@@ -114,6 +157,8 @@ EOF
 verb=start
 case ${1:-} in
   status | guide | stop) verb=$1; shift ;;
+  web) verb=web; shift; set -- -- "$@" ;;   # its own words follow
+  sudo) verb=sudo; shift; set -- -- "$@" ;;
   -h | --help | help) usage; exit 0 ;;
 esac
 name="" no_attach=0
@@ -128,7 +173,7 @@ while (($#)); do
     *) break ;;
   esac
 done
-[[ $verb == start || $# -eq 0 ]] || die "$verb takes no program"
+[[ $verb == start || $verb == web || $verb == sudo || $# -eq 0 ]] || die "$verb takes no program"
 [[ $where == own || $where == dashboard ]] || die "unknown place: $where"
 [[ $where != dashboard ]] || SESSION=beekeeper-assistant # beside the dashboard's beekeeper-shell sessions
 
@@ -151,9 +196,110 @@ else
     die "this runs on the Beekeeper's own account, not as '$HIVE_USER', the account every agent shares. Log in as yourself, by SSH or at the machine, and run it there. From the dashboard, use its Assistant button instead: that assistant runs as '$HIVE_USER' and can do what an agent can."
 fi
 
+# --- the assistant in your browser ------------------------------------------
+# A service of this account, not of the machine: nothing in it needs root, and
+# it has none of the limits a system service would hand down (sudo must be able
+# to ask for a password in the session). KillMode=process: the tmux server may
+# have been started from here, and a restart must leave it alone.
+web_door() { # [on [--host <name>]... [--port <n>] | off | key]
+  local action=${1:-show} port="" hosts="" dir unit value i
+  (($# == 0)) || shift
+  dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" unit=""
+  unit=$dir/hive-assistant-web.service
+  if [[ -f $unit ]]; then # what an earlier "on" chose stays until changed
+    port=$(sed -n 's/^ExecStart=.* --port \([0-9]*\)$/\1/p' "$unit")
+    hosts=$(sed -n 's/^Environment=HIVE_WEB_HOSTS=//p' "$unit")
+  fi
+  [[ $action != on ]] || while (($#)); do
+    case $1 in
+      --host) [[ $# -ge 2 ]] || die "--host needs a name"; value+="${value:+,}$2"; shift 2 ;;
+      --port) [[ $# -ge 2 && $2 =~ ^[0-9]{2,5}$ ]] || die "--port needs a number"; port=$2; shift 2 ;;
+      *) die "web on takes --host <name> and --port <n>, not '$1'" ;;
+    esac
+  done
+  (($# == 0)) || die "web $action takes nothing more"
+  hosts=${value:-$hosts} port=${port:-8090}
+  [[ $hosts =~ ^[A-Za-z0-9.,_-]*$ ]] || die "not a host name: $hosts (a name only, without https://)"
+  case $action in
+    key) HIVE_WEB_HOSTS=$hosts exec "$BIN/hive-web" --assistant --port "$port" --print-token ;;
+    show | on | off) ;;
+    *) die "hive-assistant web takes on, off or key, not '$action'" ;;
+  esac
+  systemctl --user show-environment >/dev/null 2>&1 ||
+    die "cannot reach this account's own systemd (systemctl --user). Log in as yourself, by SSH or at the machine, not through su or sudo"
+  if [[ $action == off ]]; then
+    [[ -f $unit ]] || { say "not set up"; return; }
+    systemctl --user disable --now hive-assistant-web.service >/dev/null 2>&1 || true
+    rm -f "$unit"
+    systemctl --user daemon-reload
+    say "the browser page is off. The session itself goes on."
+    return
+  fi
+  if [[ $action == on ]]; then
+    HIVE_WEB_HOSTS=$hosts "$BIN/hive-web" --assistant --port "$port" --print-token >/dev/null 2>&1 ||
+      HIVE_WEB_HOSTS=$hosts "$BIN/hive-web" --assistant --port "$port" --print-token >/dev/null ||
+      die "the page cannot start (see above)"
+    mkdir -p "$dir"
+    {
+      printf '%s\n' "# Written by: hive-assistant web on" "[Unit]" "Description=Hive assistant in the browser, on this account" \
+        "" "[Service]" "Environment=HIVE_ROOT=$HIVE_ROOT" "Environment=HIVE_USER=$HIVE_USER"
+      [[ -z ${HIVE_SHARE:-} ]] || printf 'Environment=HIVE_SHARE=%s\n' "$HIVE_SHARE"
+      [[ -z ${HIVE_ASSISTANT_HOME:-} ]] || printf 'Environment=HIVE_ASSISTANT_HOME=%s\n' "$FOLDER"
+      [[ -z $hosts ]] || printf 'Environment=HIVE_WEB_HOSTS=%s\n' "$hosts"
+      printf '%s\n' "ExecStart=$BIN/hive-web --assistant --port $port" "Restart=on-failure" "RestartSec=2" \
+        "KillMode=process" "" "[Install]" "WantedBy=default.target"
+    } >"$unit.new"
+    mv -f "$unit.new" "$unit"
+    systemctl --user daemon-reload
+    systemctl --user enable hive-assistant-web.service >/dev/null 2>&1 || die "could not enable hive-assistant-web.service"
+    systemctl --user restart hive-assistant-web.service || die "it did not start: journalctl --user -u hive-assistant-web"
+    for ((i = 0; i < 50; i++)); do
+      ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+      sleep 0.1
+    done
+    ((i < 50)) || die "nothing answers on port $port: journalctl --user -u hive-assistant-web"
+    [[ $(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null) != no ]] ||
+      say "it stops when you log out, until you run once: sudo loginctl enable-linger $(id -un)"
+  fi
+  if ! systemctl --user is-active --quiet hive-assistant-web.service; then
+    say "the browser page is off (turn it on: hive-assistant web on --host <name>)"
+    return
+  fi
+  say "the browser page is on: http://127.0.0.1:$port/ on this machine"
+  if [[ -n $hosts ]]; then say "it also answers to: ${hosts//,/, } (your tunnel or proxy must send that name to 127.0.0.1:$port)"
+  else say "for another name, such as one behind your tunnel: hive-assistant web on --host <name>"; fi
+  say "to unlock a browser: hive-assistant web key"
+}
+
+if [[ $verb == web ]]; then
+  [[ $where == own ]] || die "web is for the assistant on your own account"
+  web_door "$@"
+  exit 0
+fi
+
 command -v tmux >/dev/null || die "tmux is not installed; the assistant lives in a tmux session"
 running() { tmux has-session -t "=$SESSION" 2>/dev/null; }
 session_name() { tmux show-environment -t "=$SESSION" HIVE_MEMBER 2>/dev/null | sed -n 's/^HIVE_MEMBER=//p'; }
+
+# --- one command as root, allowed by the Beekeeper ---------------------------
+if [[ $verb == sudo ]]; then
+  (($#)) || die "say which command: hive-assistant sudo <command> [args...]"
+  [[ $where == own && -n ${HIVE_ASSISTANT:-} && -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] ||
+    die "this works inside the assistant's own session, where the Beekeeper can see the question"
+  out=$(umask 077; mktemp -d "$FOLDER/.root.XXXXXX")
+  pane=$(tmux split-window -t "$TMUX_PANE" -v -l 14 -P -F '#{pane_id}' -- "$(readlink -f "$0")" --sudo-pane "$out" "$@") ||
+    { rm -rf "$out"; die "could not open a pane to ask in"; }
+  say "asked the Beekeeper in a pane below; waiting for them"
+  while [[ ! -s $out/status ]]; do
+    tmux list-panes -a -F '#{pane_id}' | grep -qxF "$pane" || break
+    sleep 0.3
+  done
+  [[ ! -f $out/output ]] || cat "$out/output"
+  if [[ -s $out/status ]]; then code=$(<"$out/status"); else code=1; say "the pane was closed; the command may not have finished"; fi
+  rm -rf "$out"
+  say "ended with status $code"
+  exit "$code"
+fi
 
 case $verb in
   stop)

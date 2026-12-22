@@ -56,6 +56,11 @@ exactly that name or address: reinstall with `--allow-host`, or set
 `Environment=HIVE_WEB_HOSTS=hive.example.ts.net,100.64.0.7` with
 `sudo systemctl edit hive-web` and restart the service.
 
+**The Beekeeper's own assistant** is not part of this server. It has its own
+(`hive-assistant web on`, run by the Beekeeper's account, port 8090) with its own
+name and key; `HIVE_ASSISTANT_URL` in the dashboard's service makes the
+**Assistant** button open it. See [docs/assistant.md](../docs/assistant.md).
+
 **Behind a tunnel or reverse proxy** (`cloudflared`, `tailscale serve`, nginx):
 the proxy connects from the loopback address but passes on the name the browser
 used, so that public name must be allowed like any other

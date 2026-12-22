@@ -374,9 +374,11 @@ connection or restart the dashboard.
 
 The **Assistant** button beside it opens a different kind of terminal: the
 Hive assistant, with its operating manual loaded. Start `claude`, `omp` or
-another program there and ask it to add, move or stop agents. See
-[docs/assistant.md](docs/assistant.md) for what it may do from the dashboard
-and what needs a terminal on your own account.
+another program there and ask it to add, move or stop agents. Set up its own
+page (`hive-assistant web on`) and the button opens the assistant on your own
+account, which can also work on the machine and asks you for the password when
+a command needs root. Without that page it runs on the agents' account, with no
+more access than an agent. See [docs/assistant.md](docs/assistant.md).
 
 ![Browser terminal showing a durable note in a temporary demo habitat](docs/dashboard-terminal.png)
 

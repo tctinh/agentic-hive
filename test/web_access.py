@@ -388,6 +388,111 @@ class Access(unittest.TestCase):
             self.assertIn(option, done.stdout)
 
 
+class AssistantDoor(Access):
+    """hive-web --assistant: a terminal with everything the Beekeeper's account can do."""
+    def setUp(self):
+        super().setUp()
+        change = patch.object(web, "OWN_ASSISTANT", True)
+        change.start()
+        self.addCleanup(change.stop)
+        self.server.RequestHandlerClass = web.AssistantHandler
+
+    # The dashboard's own cases are about routes this server does not have.
+    for name in [name for name in dir(Access) if name.startswith("test_")]:
+        locals()[name] = None
+    del name
+
+    def test_the_page_names_the_account_and_carries_nothing_of_the_hive(self):
+        (self.root / "ROOM.md").write_text("<!-- hive:entry gen=1 member=alice -->\nwritten by an agent\n")
+        status, headers, body = self.call("GET", "/")
+        self.assertEqual(status, 200)
+        initial = json.loads(body.decode().split("const initial = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(initial, {"assistant_only": True, "token_required": True,
+                                   "account": web.account(os.getuid()), "hostname": os.uname().nodename})
+        self.assertNotIn(b"written by an agent", body)
+        self.assertNotIn(self.token.encode(), body)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertEqual(json.loads(self.call("GET", "/manifest.webmanifest")[2])["name"], "Hive assistant")
+        self.assertEqual(self.call("GET", "/static/xterm.js")[0], 200)
+
+    def test_no_other_route_of_the_dashboard_exists_here(self):
+        for path in ("/api/state", "/api/files", "/api/file?path=x", "/api/messages", "/api/channels", "/api/inspect",
+                     "/api/devlogs", "/api/devlog?id=x", "/ws/shell", "/ws/shell?n=2", "/ws/terminal?member=alice"):
+            self.assertEqual(self.call("GET", path, token=self.token)[0], 404, path)
+        for path in ("/ws/shell", "/ws/terminal?member=alice"):
+            self.assertEqual(self.upgrade(path, headers={"Sec-WebSocket-Protocol": self.subprotocol(self.token)})[0], 404, path)
+        for path in POSTS:
+            self.assertEqual(self.call("POST", path)[0], 401, path)
+            self.assertEqual(self.call("POST", path, token=self.token)[0], 200 if path == "/api/auth" else 404, path)
+        self.assertEqual(self.bridges(0), 0)
+
+    def test_its_terminal_needs_the_key_the_name_and_its_own_page(self):
+        good = {"Sec-WebSocket-Protocol": self.subprotocol(self.token)}
+        self.assertEqual(self.upgrade("/ws/assistant")[0], 401)
+        self.assertEqual(self.upgrade("/ws/assistant", headers={"Sec-WebSocket-Protocol": self.subprotocol("x" * 43)})[0], 401)
+        self.assertEqual(self.upgrade("/ws/assistant", host="hive.example.org", headers=good)[0], 403)
+        self.assertEqual(self.upgrade("/ws/assistant", headers={**good, "Origin": "https://hive.example.org"})[0], 403)
+        self.assertEqual(self.call("GET", "/", "hive.example.org")[0], 403)
+        self.assertEqual(self.bridges(0), 0)
+        # A dashboard name chosen in this browser gives the session no other Hive identity.
+        (self.root / "beekeepers/beekeeper-kim/state").mkdir(parents=True)
+        (self.root / "beekeepers/beekeeper-kim/state/beekeeper.json").write_text('{"name": "kim"}')
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.upgrade("/ws/assistant", headers={**good, "Cookie": "hive_beekeeper=kim"})[0], 101)
+            self.assertEqual(self.bridges(1), 1)
+        self.assertIn("assistant terminal opened", log.getvalue())
+        (command, mode, _, session, cwd), options = self.bridge_class.call_args
+        self.assertEqual((mode, session, cwd, options["actor"]), ("steer", None, None, None))
+        self.assertEqual(command[1:3], ["-l", "-c"])  # a login shell, so claude and omp are found
+        self.assertIn("/hive-assistant", command[3])
+        self.assertNotIn("--dashboard", command[3])
+        self.assertNotIn("sudo", command[3])
+
+    def start(self, *arguments, **environment):
+        """Run main() up to the point where it would serve; what it printed and its exit code."""
+        home = self.root.parent / (self.root.name + "-home")
+        home.mkdir(exist_ok=True)
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(home)]))
+        done = subprocess.run([sys.executable, str(source), *arguments], capture_output=True, text=True, timeout=30, env={
+            "PATH": "/usr/bin:/bin", "HOME": str(home), "HIVE_ROOT": str(self.root), "HIVE_SHARE": os.environ["HIVE_SHARE"],
+            "HIVE_USER": "the-agents-account", "PYTHONDONTWRITEBYTECODE": "1", **environment})
+        return done, home
+
+    def test_it_refuses_the_agents_account_and_a_missing_key(self):
+        me = web.account(os.getuid())
+        for arguments, environment, reason in (
+                ((), {"HIVE_USER": me}, "not on"),
+                (("--no-token",), {}, "always needs its token"),
+                ((), {"HIVE_WEB_TOKEN": "off"}, "always needs its token"),
+                ((), {"HIVE_ASSISTANT_HOME": str(self.root / "members/alice/box")}, "outside")):
+            done, home = self.start("--assistant", "--print-token", *arguments, **environment)
+            self.assertEqual(done.returncode, 1, (arguments, environment, done.stdout))
+            self.assertIn(reason, done.stderr)
+            self.assertEqual(done.stdout, "")
+            self.assertFalse((home / ".local/share/hive-assistant/web-token").exists())
+
+    def test_its_key_is_its_own_and_only_this_account_can_read_it(self):
+        done, home = self.start("--assistant", "--print-token", HIVE_WEB_HOSTS="helper.example.org")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        folder = home / ".local/share/hive-assistant"
+        key = done.stdout.strip()
+        self.assertEqual(key, (folder / "web-token").read_text().strip())
+        self.assertNotEqual(key, self.token)  # the dashboard's token does not open it
+        self.assertEqual(oct(folder.stat().st_mode & 0o777), "0o700")
+        self.assertEqual(oct((folder / "web-token").stat().st_mode & 0o777), "0o600")
+        self.assertIn(f"https://helper.example.org/#token={key}", done.stderr)
+
+    def test_the_dashboard_is_told_where_it_is(self):
+        with patch.object(web, "ASSISTANT_URL", "https://helper.example.org/"), patch.object(web, "OWN_ASSISTANT", False):
+            self.assertEqual(web.state()["assistant_url"], "https://helper.example.org/")
+        self.assertEqual(web.configured_url(""), "")
+        self.assertEqual(web.configured_url(" http://127.0.0.1:8090/ "), "http://127.0.0.1:8090/")
+        for bad in ("helper.example.org", "javascript:alert(1)", "https://", 'https://x/"onclick', "https://a b/"):
+            with self.assertRaises(ValueError, msg=bad):
+                web.configured_url(bad)
+
+
 class Page(unittest.TestCase):
     """The shipped page sends what the server requires."""
     html = (Path(__file__).resolve().parents[1] / "share/dashboard.html").read_text()

@@ -6,10 +6,12 @@ made here. The environment of every command is built from nothing, so no
 variable of the session that starts this file (TMUX, HIVE_ROOT, HIVE_MEMBER)
 can point a command at a live Hive.
 """
+import base64
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -137,7 +139,8 @@ class Launcher(Case):
         self.assertIn(f"This account: `{ME}`, the one every agent shares", manual)
         self.assertIn("You have no more access than they have", manual)
         self.assertIn(f"Wherever the manual shows `sudo -u {ME}`, leave it out", manual)
-        self.assertIn("You cannot use `sudo`", manual)
+        self.assertIn("You cannot use `sudo`, Docker, or the Beekeeper's own files", manual)
+        self.assertIn("section 11 is not for you", manual)  # machine work: it says so before it starts
         self.assertNotIn("Only this account can read or write it", manual)
         self.assertIn((REPO / "share/assistant-instruction.md").read_text(), manual)
         # Hive knows the name as an assistant's, so it is never prompted or woken.
@@ -172,6 +175,187 @@ class Launcher(Case):
         self.assertTrue(self.session("hive-assistant"))
         self.assertIn("Only this account can read or write it", (self.folder / "AGENTS.md").read_text())
 
+    # ------------------------------------------------- in the browser: web on
+    def fake_systemd(self):
+        """systemctl --user that starts and stops the unit's own command, as systemd would."""
+        for name, text in (("loginctl", "echo yes\n"), ("systemctl", """
+unit=$HOME/.config/systemd/user/hive-assistant-web.service pid=$FAKE_LOG.web.pid
+[[ $1 == --user ]] || { echo "not this account's own systemd: $*" >&2; exit 1; }
+shift; printf '%s\\n' "$*" >>"$FAKE_LOG.systemctl"
+stop() { [[ ! -f $pid ]] || { kill "$(cat "$pid")" 2>/dev/null; rm -f "$pid"; }; }
+case "$*" in
+  "is-active "*) [[ -f $pid ]] && kill -0 "$(cat "$pid")" ;;
+  "disable --now "*) stop ;;
+  "restart "*) stop
+    mapfile -t environment < <(sed -n 's/^Environment=//p' "$unit")
+    env -i HOME="$HOME" PATH=/usr/bin:/bin TMUX_TMPDIR="$TMUX_TMPDIR" TMPDIR="$TMPDIR" "${environment[@]}" \\
+      $(sed -n 's/^ExecStart=//p' "$unit") >"$FAKE_LOG.web" 2>&1 & echo $! >"$pid" ;;
+esac
+""")):
+            program = self.bin / name
+            program.write_text("#!/usr/bin/env bash\n" + text)
+            program.chmod(0o755)
+        self.addCleanup(self.run_cmd, "systemctl", "--user", "disable", "--now", "x")
+
+    def door(self, port, key, path="/ws/assistant", host=None):
+        """A browser's terminal: (status, connection)."""
+        connection = socket.create_connection(("127.0.0.1", port), timeout=20)
+        self.addCleanup(connection.close)
+        offered = "hive-terminal, hive-token." + base64.urlsafe_b64encode(key.encode()).decode().rstrip("=")
+        connection.sendall((f"GET {path} HTTP/1.1\r\nHost: {host or f'127.0.0.1:{port}'}\r\nConnection: Upgrade\r\n"
+                            f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                            f"Sec-WebSocket-Protocol: {offered}\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            piece = connection.recv(1)
+            if not piece:
+                break
+            head += piece
+        return int(head.split()[1]), connection
+
+    @staticmethod
+    def type_into(connection, text):
+        data = json.dumps({"type": "input", "data": text}).encode()
+        assert len(data) < 126
+        connection.sendall(bytes([0x81, 0x80 | len(data), 0, 0, 0, 0]) + data)
+
+    def screen_until(self, connection, wanted):
+        seen, end = b"", time.time() + 20
+        while time.time() < end:
+            seen += connection.recv(65536)
+            if wanted.encode() in seen:
+                return
+        self.fail(f"{wanted!r} never appeared: {seen[-600:]!r}")
+
+    def free_port(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    def test_web_on_gives_the_browser_this_accounts_own_session(self):
+        self.fake_systemd()
+        self.assertIn("is off", self.assistant("web").stdout)
+        port = self.free_port()
+        done = self.assistant("web", "on", "--host", "helper.example.org", "--port", str(port))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"http://127.0.0.1:{port}/", done.stdout)
+        self.assertIn("helper.example.org", done.stdout)
+        key = (self.folder / "web-token").read_text().strip()
+        self.assertNotIn(key, done.stdout + done.stderr)  # shown only when asked for
+        self.assertEqual(self.assistant("web", "key").stdout.strip(), key)
+        # The service has none of the limits that would keep sudo from asking for a password.
+        unit = self.home / ".config/systemd/user/hive-assistant-web.service"
+        text = unit.read_text()
+        self.assertIn("KillMode=process", text)
+        for limit in ("NoNewPrivileges", "Protect", "Private", "Restrict", "User="):
+            self.assertNotIn(limit, text)
+        self.assertNotIn(key, text)
+        if shutil.which("systemd-analyze"):
+            checked = self.run_cmd("systemd-analyze", "verify", "--user", "--man=no", unit)
+            self.assertNotIn("hive-assistant-web", checked.stderr)
+        # Refused without the key; with it, the terminal is this account's own session.
+        self.assertEqual(self.door(port, "x" * 43)[0], 401)
+        self.assertEqual(self.door(port, key, host="evil.example.org")[0], 403)
+        self.assertFalse(self.session("hive-assistant"))
+        status, browser = self.door(port, key, host="helper.example.org")
+        self.assertEqual(status, 101)
+        self.screen_until(browser, "Start an agent program here")
+        self.assertTrue(self.session("hive-assistant"))
+        self.assertFalse(self.session("beekeeper-assistant"))
+        self.type_into(browser, "echo $HIVE_MEMBER-$HIVE_ASSISTANT_WHERE in $PWD >$HOME/seen\r")
+        for _ in range(100):
+            if (self.home / "seen").is_file() and (self.home / "seen").read_text():
+                break
+            time.sleep(0.1)
+        self.assertEqual((self.home / "seen").read_text().strip(), f"assistant-own in {self.folder}")
+        # Closing the browser, and restarting the service, leave the session running.
+        browser.close()
+        again = self.assistant("web", "on")  # keeps the name and port chosen before
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(unit.read_text(), text)
+        self.assertTrue(self.session("hive-assistant"))
+        self.assertEqual(self.door(port, key)[0], 101)
+        self.assertIn("is off", self.assistant("web", "off").stdout)
+        self.assertFalse(unit.exists())
+        self.assertTrue(self.session("hive-assistant"))
+
+    def test_web_is_refused_on_the_shared_account_and_for_bad_names(self):
+        self.fake_systemd()
+        done = self.run_cmd("hive-assistant", "web", "on")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Beekeeper's own account", done.stderr)
+        for words in (("on", "--host", "https://helper.example.org/"), ("on", "--port", "x"), ("maybe",), ("off", "now")):
+            self.assertEqual(self.assistant("web", *words).returncode, 1, words)
+        self.assertFalse((self.home / ".config").exists())
+
+    # ----------------------------------------------- root is the Beekeeper's
+    def ask_for_root(self, sudo, command):
+        """Type a command as the assistant would; the pane that opens, and where its result lands."""
+        (self.bin / "sudo").write_text("#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >>\"$FAKE_LOG.sudo\"\n" + sudo)
+        self.assertEqual(self.assistant("--no-attach").returncode, 0)
+        result = self.tmp / "result"
+        self.run_ok("tmux", "send-keys", "-t", "=hive-assistant:0.0",
+                    f"hive-assistant sudo {command} >{result} 2>&1; echo status=$? >>{result}", "Enter")
+        for _ in range(100):
+            panes = self.run_ok("tmux", "list-panes", "-t", "=hive-assistant:", "-F", "#{pane_id}").split()
+            if len(panes) == 2:
+                text = self.run_ok("tmux", "capture-pane", "-p", "-J", "-t", panes[1])
+                if "refuse" in text:
+                    return panes[1], text, result
+            time.sleep(0.1)
+        self.fail("no pane asked the Beekeeper")
+
+    def result(self, path):
+        for _ in range(100):
+            if path.is_file() and "status=" in path.read_text():
+                return path.read_text()
+            time.sleep(0.1)
+        self.fail(path.read_text() if path.is_file() else "no result")
+
+    ASKS_FOR_A_PASSWORD = """[[ " $* " != *" -n "* ]] || exit 1
+[[ $1 == -k && $2 == -- ]] || exit 9
+shift 2
+read -rsp "password: " typed </dev/tty
+[[ $typed == open-sesame ]] || { echo "sudo: incorrect password" >&2; exit 1; }
+"$@"
+"""
+
+    def test_a_command_as_root_waits_for_the_beekeepers_password(self):
+        pane, text, result = self.ask_for_root(self.ASKS_FOR_A_PASSWORD, "sh -c 'echo did-it; exit 3'")
+        self.assertIn("The assistant asks to run this as root", text)
+        self.assertIn("did-it", text)  # the command itself is shown before anything runs
+        time.sleep(0.5)
+        self.assertNotIn("did-it", result.read_text())
+        self.run_ok("tmux", "send-keys", "-t", pane, "open-sesame", "Enter")
+        answer = self.result(result)
+        self.assertIn("did-it", answer)
+        self.assertIn("status=3", answer)
+        self.assertNotIn("open-sesame", answer)
+        self.assertEqual(list(self.folder.glob(".root.*")), [])
+
+    def test_a_wrong_password_or_a_refusal_runs_nothing(self):
+        for keys in (("wrong", "Enter"), ("C-c",)):
+            pane, _, result = self.ask_for_root(self.ASKS_FOR_A_PASSWORD, "touch $HOME/made")
+            self.run_ok("tmux", "send-keys", "-t", pane, *keys)
+            self.assertNotIn("status=0", self.result(result), keys)
+            self.assertFalse((self.home / "made").exists(), keys)
+            self.assertIn("stopped", self.assistant("stop").stdout)
+            result.unlink()
+
+    def test_without_a_sudo_password_it_still_asks(self):
+        for answer, status in (("no", "status=1"), ("yes", "status=0")):
+            pane, text, result = self.ask_for_root('[[ $2 == -n ]] && exit 0\nshift 2\n"$@"\n', "touch $HOME/made")
+            self.assertIn("Type yes to allow it", text)
+            self.run_ok("tmux", "send-keys", "-t", pane, answer, "Enter")
+            self.assertIn(status, self.result(result))
+            self.assertEqual((self.home / "made").exists(), answer == "yes")
+            self.assertIn("stopped", self.assistant("stop").stdout)
+            result.unlink()
+
+    def test_root_is_asked_for_only_where_the_beekeeper_can_see_it(self):
+        self.assertIn("inside the assistant's own session", self.assistant("sudo", "true").stderr)
+        self.assertNotEqual(self.run_cmd("hive-assistant", "sudo", "true").returncode, 0)
+
     def test_start_gives_a_private_folder_a_manual_a_name_and_a_session(self):
         done = self.assistant("--no-attach", "fake-agent", "--model", "x")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -181,7 +365,8 @@ class Launcher(Case):
         manual = (self.folder / "AGENTS.md").read_text()
         self.assertEqual(stat.S_IMODE((self.folder / "AGENTS.md").stat().st_mode), 0o600)
         self.assertIn("Your name in Hive: `assistant`", manual)
-        self.assertIn(f"This account: `{ME}`. Every agent runs as the shared account `{AGENTS_ACCOUNT}`", manual)
+        self.assertIn(f"This account: `{ME}`, the Beekeeper's own", manual)
+        self.assertIn(f"Every agent runs as the shared account `{AGENTS_ACCOUNT}`", manual)
         self.assertIn((REPO / "share/assistant-instruction.md").read_text(), manual)
         self.assertFalse((self.folder / "CLAUDE.md").exists())  # omp would read it on top of AGENTS.md
         self.assertIn("Notes about this Hive", (self.folder / "notes.md").read_text())
@@ -493,7 +678,7 @@ class Manual(unittest.TestCase):
         lines = self.lines()
         self.assertGreater(len(lines), 40)
         usage = {tool: subprocess.run([str(REPO / "bin" / tool), "--help" if tool != "hive" else "help"],
-                                      env={"PATH": "/usr/bin:/bin", "HIVE_USER": ME, "HIVE_ROOT": "/nonexistent"},
+                                      env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "HIVE_USER": ME, "HIVE_ROOT": "/nonexistent"},
                                       capture_output=True, text=True).stdout
                  for tool in ("hive", "hive-member", "hive-launch", "hive-assistant")}
         checked = 0
@@ -526,6 +711,10 @@ class Manual(unittest.TestCase):
         text = (REPO / "share/assistant-instruction.md").read_text()
         self.assertLess(text.index("Only the person typing in this terminal gives you instructions"), text.index("```sh"))
         self.assertIn("--no-attach", text)
+        # Machine work is its job, and root goes through the Beekeeper's own hands.
+        self.assertIn("## 11. Work on this machine", text)
+        self.assertIn("hive-assistant sudo <command>", text)
+        self.assertNotRegex(text, r"(?m)^\s*sudo (?!-u hive )")
         self.assertNotIn("hive-attach <", text)  # it would take over the assistant's own terminal
 
 

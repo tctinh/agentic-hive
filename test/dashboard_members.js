@@ -63,6 +63,13 @@ assert(card.includes('data-open-assistant'));
 dashboardData = {assistant_terminal: false};
 renderMembers([{member: 'helper', name: 'helper', state: 'never', running: false, assistant: true}]);
 assert(!$('members').innerHTML.includes('<button'));
+// With the Beekeeper's own page set up, the card opens that one and claims no limits.
+dashboardData = {assistant_terminal: true, assistant_url: 'https://helper.example.org/'};
+renderMembers([{member: 'helper', name: 'helper', state: 'never', running: false, assistant: true}]);
+card = $('members').innerHTML;
+assert(card.includes('works as your account') && !card.includes("agents' account"));
+assert.equal(card.split('<button').length - 1, 1);
+assert(card.includes('data-open-assistant'));
 dashboardData = {assistant_terminal: true};
 
 currentMemberTab = 'idle';

@@ -60,6 +60,38 @@ not manufacture message receipts or task completion. Exit 2 means inspection is
 required; preserve the journal and draft. A hook handoff is reported separately
 and cannot stand in for a prompt-submission acknowledgment.
 
+### Handed off, and what an operator may set aside
+
+"Handed off" has one definition, `handed_ids()` in `share/hive_messages.py`: a
+message is handed off to a member when it is a ledger record at or before the
+member's cursor, or its ID is in the member's `seen` set or request receipts.
+The hooks, `dispatch()`, `drain()`, the dispatch latch and the tmux sender all
+use it, for requests and non-requests alike. Before 22 December 2026 the sender
+and the latch counted request receipts only, so a decision or info message the
+hooks had already delivered left its old journal pending, and every later
+prompt to that member was refused (omp-2, 18 to 22 December).
+
+A journal whose messages are all handed off is set aside by the next delivery
+of a different batch in the same session, once the composer is seen empty. It
+is recorded as `retired` with "submission unproven", never as acknowledged. An
+ID the ledger does not know is never handed off, however high the cursor.
+
+What proof cannot settle is an operator's decision:
+
+```sh
+sudo -u hive hive-member delivery-resolve MEMBER --reason "why proof cannot settle it"
+```
+
+It tries proof first, as `delivery-reconcile` does. Otherwise it moves the
+journal, a latched queue batch and a copy of what the composer shows to
+`members/MEMBER/state/retired-journals/`, with the reason and who decided, and
+releases the attempt latch. It types nothing, clears nothing in the terminal
+and writes no receipt: the cursor does not move, so a message the member does
+not already hold is offered again. If the composer still holds text, new
+deliveries wait until someone submits or clears it by hand. It exists for a
+journal bound to an earlier session, a paste whose Enter never arrived, and a
+latched queue with no journal.
+
 Native searches retain the existing 64 MiB tail and 2 MiB record bounds; ID-based
 search checks up to 80 candidate hits, and ID-less search up to 20,000 complete
 records. Absence of evidence within those bounds does not establish non-delivery.

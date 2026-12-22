@@ -16,6 +16,9 @@
 #   hive-member delivery-status <member> inspect evidence without sending input
 #   hive-member delivery-reconcile <member> confirm exact proof without input
 #   hive-member delivery-retire-compatible <member> audit closed work for old senders
+#   hive-member delivery-resolve <member> --reason <why>
+#                                         operator: set aside a delivery proof cannot
+#                                         settle; keeps the draft, sends no input
 #   hive-member rename <member> <name>  change its public name, preserving session
 #   hive-member team <member> <team>    assign a team tag (empty string clears)
 #   hive-member configure <member> [--name <name>] [--team <team>] [--dir <dir>]
@@ -36,7 +39,7 @@ if [[ $(id -un) != "$HIVE_USER" ]]; then
 fi
 unset TMUX
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 tele() { jq -r "$2 // empty" "$HIVE_ROOT/telemetry/members/$1.json" 2>/dev/null || true; }
 launch() { jq -r "$2 // empty" "$HIVE_ROOT/members/$1/state/launch.json" 2>/dev/null || true; }
@@ -232,7 +235,7 @@ if [[ $verb == rename || $verb == team || $verb == configure ]]; then
   fi
   exec python3 "$MEMBER_HELPER" update "$target" "$@"
 fi
-member="" force=0 fresh=0 message="" no_attach=0
+member="" force=0 fresh=0 message="" no_attach=0 reason=""
 if [[ $verb == send ]]; then
   member="${1:-}"; (($#)) && shift
   message="$*"
@@ -245,6 +248,7 @@ else
       --fresh) fresh=1; shift ;;
       --no-attach) no_attach=1; shift ;;
       --message) [[ $# -ge 2 ]] || die "--message requires text"; message="$2"; shift 2 ;;
+      --reason) [[ $# -ge 2 ]] || die "--reason requires text"; reason="$2"; shift 2 ;;
       -*) die "unknown option: $1" ;;
       *) [[ -z $member ]] || die "only one member may be specified"; member="$1"; shift ;;
     esac
@@ -263,6 +267,13 @@ case $verb in
       flock -w 5 7 || die "another prompt is being delivered; inspect again later"
     fi
     python3 "${MEMBER_HELPER%/*}/hive_prompt.py" "$verb" "$member"
+    ;;
+  delivery-resolve)
+    require_member "$member"
+    [[ -n ${reason//[[:space:]]/} ]] || die "usage: hive-member delivery-resolve <member> --reason <why proof cannot settle it>"
+    exec 7>>"$HIVE_ROOT/members/$member/state/.prompt.lock"
+    flock -w 5 7 || die "another prompt is being delivered; inspect again later"
+    python3 "${MEMBER_HELPER%/*}/hive_prompt.py" delivery-resolve "$member" "$reason"
     ;;
   status | "") cmd_status "$member" ;;
   wake | send) require_member "$member"; cmd_wake "$member" "$fresh" "$message" "$no_attach" ;;

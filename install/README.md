@@ -42,7 +42,7 @@ status line. Other modified installed files are retained.
 
 ## Dashboard access
 
-The dashboard drives member terminals and a host shell as the hive user, so
+The dashboard drives member terminals, host shells and its assistant's terminal as the hive user, so
 reaching its port is not enough to use it.
 
 **Host names.** Every request must name a host the dashboard serves:

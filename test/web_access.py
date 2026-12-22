@@ -34,7 +34,7 @@ loader.exec_module(web)
 
 WS_KEY = "dGhlIHNhbXBsZSBub25jZQ=="
 POSTS = ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile",
-         "/api/quota/refresh", "/api/workspace", "/api/workspace-member", "/api/auth", "/api/not-a-route", "/")
+         "/api/quota/refresh", "/api/workspace", "/api/workspace-member", "/api/shells", "/api/auth", "/api/not-a-route", "/")
 
 
 class Access(unittest.TestCase):
@@ -209,7 +209,8 @@ class Access(unittest.TestCase):
             run.assert_called_once_with("hive-member", "wake", "alice", "--no-attach")
 
     def test_terminals_need_the_token(self):
-        for path in ("/ws/shell", "/ws/terminal?member=alice&mode=steer", "/ws/terminal?member=alice&mode=watch"):
+        for path in ("/ws/shell", "/ws/shell?n=2", "/ws/assistant", "/ws/terminal?member=alice&mode=steer",
+                     "/ws/terminal?member=alice&mode=watch"):
             for headers in ({}, {"Authorization": "Bearer wrong-token-wrong-token"},
                             {"Sec-WebSocket-Protocol": self.subprotocol(self.token[:-1])},
                             {"Sec-WebSocket-Protocol": "hive-terminal, hive-token.%%%"},

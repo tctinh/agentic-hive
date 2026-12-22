@@ -166,6 +166,10 @@ sudo systemctl restart hive-web.service        # ask first
 
 - Restarting the dashboard leaves the agents running. Open dashboard terminals reconnect.
 - Give the token to the Beekeeper only, in this terminal.
+- On the dashboard, **Host shell** opens plain shells on the agents' account: one tab
+  each, **+ New** for another, **End shell** to end the one in view. **Assistant** opens
+  an assistant like you on that account. Neither can reach a terminal on the Beekeeper's
+  own account.
 
 ## 12. Ask first, in one line that says exactly what will happen
 

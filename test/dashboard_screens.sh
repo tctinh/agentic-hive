@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The dashboard's Room and unlock prompt on real screens: a folded phone, phones,
-# a phone on its side, an unfolded fold or tablet (touch), and a desktop (mouse).
+# The dashboard's Room, unlock prompt, host shells and assistant on real screens:
+# a folded phone, phones, a phone on its side, an unfolded fold or tablet
+# (touch), and a desktop (mouse).
 #
 # Starts a throwaway hive-web on a temporary HIVE_ROOT and a headless Firefox,
 # drives the shipped page over WebDriver BiDi, and stops both. Nothing here
@@ -21,6 +22,7 @@ webpid="" ffpid=""
 cleanup() {
   [[ -z $ffpid ]] || kill "$ffpid" 2>/dev/null
   [[ -z $webpid ]] || kill "$webpid" 2>/dev/null
+  "${iso[@]}" tmux kill-server 2>/dev/null  # the shells and the assistant this run opened, on its own tmux socket
   wait 2>/dev/null
   rm -rf "$E"
 }
@@ -71,7 +73,7 @@ screens() {  # screens <coarse|fine> <WxH>...
   if ! curl -s -o /dev/null "http://127.0.0.1:$bidi/"; then
     echo "SKIP: headless firefox did not start here"; tail -2 "$E/ff.log"; kill "$ffpid" 2>/dev/null; ffpid=""; exit 0
   fi
-  timeout 180 node --input-type=module - "$bidi" "http://127.0.0.1:$WEB" "$token" "$pointer" "$shots" "$@" <<'JS'
+  timeout 420 node --input-type=module - "$bidi" "http://127.0.0.1:$WEB" "$token" "$pointer" "$shots" "$@" <<'JS'
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 const [,, bidiPort, base, token, pointer, shotDir, ...sizes] = process.argv;
@@ -150,13 +152,15 @@ for (const size of sizes) {
     const posted = await json('fetch("/api/messages?limit=5").then(r => r.json()).then(p => p.messages.slice(-2).map(m => [m.channel, m.body]))');
     assert.deepEqual(posted, [['hive', `from the All Hive tab, ${pointer}`], ['agentic-hive', `from the workspace tab, ${pointer}`]], at);
   }
-  // The Beekeeper's assistant among all members: a note where it lives, nothing to press.
+  // The Beekeeper's assistant among all members: a note where it runs and one way in.
   await evaluate('chooseWorkspace("").then(() => 1)');
   const helper = '(c => c && {text: c.textContent, controls: c.querySelectorAll("button, a").length, left: c.getBoundingClientRect().left, right: c.getBoundingClientRect().right})(document.querySelector(\'[data-member-card="helper"]\'))';
   const assistant = await until(helper, 15000);
   assert.ok(assistant, `${at}: the assistant's card did not appear`);
-  assert.match(assistant.text, /assistant[\s\S]*runs in a terminal on your account: hive-assistant/, at);
-  assert.equal(assistant.controls, 0, `${at}: the assistant's card offers controls`);
+  assert.match(assistant.text, /assistant[\s\S]*Opened here it runs on the agents' account[\s\S]*hive-assistant[\s\S]*Open here/, at);
+  assert.equal(assistant.controls, 1, `${at}: the assistant's card offers one control, to open it`);
+  const open = await json('(r => ({width: r.width, height: r.height}))(document.querySelector(\'[data-member-card="helper"] [data-open-assistant]\').getBoundingClientRect())');
+  if (touch) assert.ok(open.height >= 43.5 && open.width >= 43.5, `${at}: "Open here" is ${Math.round(open.width)}x${Math.round(open.height)}px, too small for a finger`);
   const wide = await json('document.documentElement.clientWidth');
   assert.ok(assistant.left >= -0.5 && assistant.right <= wide + 0.5, `${at}: the assistant's card leaves the screen`);
   await evaluate('document.querySelector(\'[data-member-card="helper"]\').scrollIntoView({block: "center"}); 1');
@@ -171,7 +175,54 @@ for (const size of sizes) {
   assert.ok(box.top >= 0 && box.bottom <= box.height + 0.5, `${at}: the unlock prompt leaves the screen (${JSON.stringify(box)})`);
   await shot(`${pointer}-${size}-unlock`);
   await evaluate('$("token-dialog").close(); 1');
-  console.log(`ok   ${at}: both Room tabs and the unlock prompt fit${touch ? ', finger-sized' : ''}; ${feed}px of messages`);
+  // Host shells on this screen: the first, one more, a switch, and the end of one.
+  const name = '$("term-member-name")';
+  const connected = title => `${name}.textContent === ${JSON.stringify(title)} && ${name}.dataset.state === "connected"`;
+  const tabs = '[...document.querySelectorAll("#term-tabs [data-shell]")].map(b => b.textContent)';
+  const screenText = '(() => { const b = activeTerm.buffer.active, out = []; for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true)); return out.join("\\n"); })()';
+  const why = () => json(`${name}.textContent + " / " + $("term-status").textContent + " / " + ${tabs}.join(",")`);
+  await evaluate('$("shell-button").click(); 1');
+  assert.ok(await until(connected('Host shell 1 (hive user)'), 20000), `${at}: the first host shell did not connect: ${await why()}`);
+  assert.ok(await until(`${tabs}.length === 1 && ${tabs}[0] === "1 · bash"`), `${at}: its tab should say what runs in it: ${await why()}`);
+  await evaluate('document.querySelector("#term-tabs [data-shell-new]").click(); 1');
+  assert.ok(await until(connected('Host shell 2 (hive user)'), 20000), `${at}: a second shell did not open: ${await why()}`);
+  assert.ok(await until(`${tabs}.length === 2`), `${at}: ${await why()}`);
+  await evaluate('sendTermInput("echo in-shell-$((1+1))\\r"); 1');
+  assert.ok(await until(`${screenText}.includes("in-shell-2")`), `${at}: typing did not reach shell 2`);
+  const term = await json(`(() => { const rect = e => { const r = e.getBoundingClientRect(); return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height}; };
+    return {w: document.documentElement.clientWidth, h: innerHeight, page: document.documentElement.scrollWidth, box: rect(document.querySelector(".term-dialog")), strip: rect($("term-tabs")), area: rect($("term-container")),
+      buttons: [...document.querySelectorAll("#term-tabs button")].map(b => [b.textContent, Math.round(rect(b).width), Math.round(rect(b).height)])}; })()`);
+  assert.ok(term.box.left >= -0.5 && term.box.right <= term.w + 0.5 && term.box.top >= -0.5 && term.box.bottom <= term.h + 0.5, `${at}: the terminal window leaves the screen: ${JSON.stringify(term.box)}`);
+  assert.ok(term.strip.left >= term.box.left - 0.5 && term.strip.right <= term.box.right + 0.5 && term.strip.height > 0, `${at}: the shell tabs leave the window: ${JSON.stringify(term.strip)}`);
+  assert.ok(term.area.height >= 150, `${at}: only ${Math.round(term.area.height)}px left for the terminal`);
+  // The terminal's own rows are 32px on a small touch screen, as its key row is: every row of chrome is a row less of terminal.
+  if (touch) assert.deepEqual(term.buttons.filter(b => b[1] < 39.5 || b[2] < 31.5), [], `${at}: shell tabs too small for a finger`);
+  await shot(`${pointer}-${size}-shells`);
+  await evaluate('document.querySelector(\'#term-tabs [data-shell="1"]\').click(); 1');
+  assert.ok(await until(connected('Host shell 1 (hive user)'), 20000), `${at}: back to shell 1: ${await why()}`);
+  await sleep(400);
+  assert.ok(!(await json(`${screenText}.includes("in-shell-2")`)), `${at}: shell 1 shows what was typed in shell 2`);
+  // Ending a shell takes two taps: the first only asks.
+  await evaluate('document.querySelector(\'#term-tabs [data-shell="2"]\').click(); 1');
+  assert.ok(await until(connected('Host shell 2 (hive user)'), 20000), `${at}: ${await why()}`);
+  assert.ok(await until(`${screenText}.includes("in-shell-2")`), `${at}: shell 2 lost its screen`);
+  await evaluate('document.querySelector("#term-tabs [data-shell-end]").click(); 1');
+  assert.equal(await json('document.querySelector("#term-tabs [data-shell-end]").textContent'), 'End shell 2? Tap again', at);
+  assert.equal((await json(tabs)).length, 2, `${at}: one tap ended a shell`);
+  await evaluate('document.querySelector("#term-tabs [data-shell-end]").click(); 1');
+  assert.ok(await until(`${tabs}.length === 1 && ${connected('Host shell 1 (hive user)')}`, 20000), `${at}: ending shell 2 should leave shell 1 open: ${await why()}`);
+  await evaluate('closeTerminal(); 1');
+  assert.ok(await until('$("term-modal").style.display === "none"'), `${at}: the terminal window did not close`);
+  // The assistant: its own button and its own session, apart from the shells.
+  assert.ok(await json('!$("assistant-button").hidden && $("assistant-button").getClientRects().length > 0'), `${at}: no Assistant button`);
+  await evaluate('$("assistant-button").click(); 1');
+  assert.ok(await until(connected('Hive assistant (hive user)'), 30000), `${at}: the assistant did not open: ${await why()}`);
+  assert.ok(await json('$("term-tabs").hidden'), `${at}: shell tabs shown on the assistant`);
+  assert.ok(await until(`${screenText}.includes("Start an agent program here")`, 20000), `${at}: the assistant's terminal shows: ${(await json(screenText)).trim().slice(-300)}`);
+  await shot(`${pointer}-${size}-assistant-terminal`);
+  await evaluate('closeTerminal(); 1');
+  assert.ok(await until('$("term-modal").style.display === "none"'), `${at}: the assistant's window did not close`);
+  console.log(`ok   ${at}: Room tabs, unlock prompt, host shells and assistant fit${touch ? ', finger-sized' : ''}; ${feed}px of messages, ${Math.round(term.area.height)}px of terminal`);
 }
 await send('session.end', {}).catch(() => {});
 ws.close();

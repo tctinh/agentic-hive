@@ -16,6 +16,18 @@ hive-assistant stop          # end the session; the folder and notes stay
 
 Detach with Ctrl-b d. The session keeps running; `hive-assistant` comes back to it.
 
+It can run in two places. They share the manual and differ in what they may do:
+
+| | In a terminal on your own account | From the dashboard |
+| --- | --- | --- |
+| How | `hive-assistant` | the **Assistant** button |
+| Runs as | you | `hive`, the account every agent shares |
+| Hive commands (add, move, stop, look, message) | yes | yes |
+| Root and your own files (restart the dashboard, install) | yes, through your sudo | no: it gives you the command to run |
+| Can agents type into it or change its manual | no | yes, and they gain nothing: it has their access |
+
+Most of this page is about the first. [From the dashboard](#from-the-dashboard) covers the second.
+
 ## What it needs
 
 The account that runs it is a Beekeeper's account as the installer sets one up: a member
@@ -52,9 +64,10 @@ type into each other's terminals. The assistant is different on purpose: it runs
 Beekeeper, who can act as `hive` and often as root. Four rules follow.
 
 1. **It starts only on the Beekeeper's account.** `hive-assistant` refuses to run as
-   `hive`. The dashboard's host shell is `hive` too, so it is not a way in: anything
-   typed there can be read and typed into by agents. From a phone, use an SSH app to the
-   Beekeeper's account and run `hive-assistant`; tmux keeps the session between visits.
+   `hive`. The dashboard runs as `hive` too, so it cannot reach this session: anything
+   it could reach, every agent could. From a phone, use an SSH app to the Beekeeper's
+   account and run `hive-assistant`; tmux keeps the session between visits. (The
+   dashboard's own assistant is a second session with less access, described below.)
 2. **Its instructions sit where no agent can write.** The folder is outside the Hive
    tree, owned by the Beekeeper and closed to group and others; a folder inside
    `$HIVE_ROOT` is refused. The manual is rewritten from the installed copy at every
@@ -77,6 +90,32 @@ The mark `state/assistant.json` lives in the shared tree, where any agent can wr
 agent that removed it could make Hive try to start an agent under the assistant's name.
 It could not reach the assistant's own session: that protection is the environment
 variable and the account, which agents cannot change.
+
+## From the dashboard
+
+The dashboard's **Assistant** button, and **Open here** on the assistant's card, open a
+terminal on `hive-assistant --dashboard`: a tmux session `beekeeper-assistant` on the
+`hive` account, in `~hive/.local/share/hive-assistant`, with the same manual. Type
+`claude`, `omp` or another program there. Closing the window leaves it running, like a
+host shell.
+
+The dashboard is a program of the `hive` account, and so is every agent. A way from the
+dashboard into a session on your account would be a way for every agent, so there is
+none. This assistant is made safe the other way round: it has no access to lose.
+
+- The manual it gets starts by saying so: it runs on the shared account, it leaves out
+  `sudo -u hive`, it cannot use `sudo`, and for anything that needs root or your own
+  account it gives you the exact command to run yourself.
+- Rules 3 and 4 above still hold: Hive does not prompt it, wake it or feed it Room text,
+  and `@all` skips it.
+- Rules 1 and 2 do not: agents can write its folder and type into its terminal. They
+  gain nothing they could not already do, but do not type a password or a secret there,
+  as you would not in a host shell.
+- `--dashboard` is refused on any account but `hive`. `hive-assistant status --dashboard`
+  and `hive-assistant stop --dashboard` act on this session when run as `hive`.
+
+Both assistants use the name `assistant` unless you chose another for your own with
+`--as`; then each appears under its own name.
 
 ## What the manual covers
 

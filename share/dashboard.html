@@ -159,6 +159,8 @@
     .term-dialog .term-footer { display: none; }
     .term-dialog .term-keys { gap: 4px; padding: 3px 4px; }
     .term-dialog .term-keys button { height: 32px; min-width: 40px; padding: 0 8px; font-size: 13px; }
+    .term-dialog .term-tabs { gap: 4px; padding: 3px 4px; }
+    .term-dialog .term-tabs button { height: 32px; min-width: 40px; padding: 0 8px; }
   }
   .term-header { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px;
                  border-bottom: 1px solid var(--line); background: var(--chip); flex-shrink: 0; }
@@ -203,6 +205,21 @@
   .term-keys button:active { background: var(--accent); color: #000; }
   .term-keys button.latched { background: var(--accent); border-color: var(--accent); color: #000; }
   .term-keys .sep { flex: 0 0 1px; background: var(--line); margin: 4px 2px; }
+  /* Host shells: one tab each, one more, and the end of the one in view. A row that scrolls sideways. */
+  .term-tabs { display: flex; align-items: center; gap: 6px; padding: 6px 8px; overflow-x: auto; flex-shrink: 0;
+               scrollbar-width: none; border-bottom: 1px solid var(--line); background: var(--chip); -webkit-overflow-scrolling: touch; }
+  .term-tabs[hidden] { display: none; }
+  .term-tabs::-webkit-scrollbar { display: none; }
+  .term-tabs button { flex: 0 0 auto; min-width: 44px; height: 30px; padding: 0 10px; border-radius: 7px; white-space: nowrap;
+                      border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
+                      font: 600 12px var(--mono); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+  .term-tabs button.active { border-color: var(--accent); color: var(--accent); }
+  .term-tabs button:disabled { opacity: .45; cursor: default; }
+  .term-tabs button.end { color: var(--muted); }
+  .term-tabs button.end.armed { background: #f85149; border-color: #f85149; color: #000; }
+  .term-tabs .grow { flex: 1 0 4px; }
+  .term-tabs .note { flex: 0 0 auto; font: 12px var(--mono); color: #f85149; white-space: nowrap; }
+  @media (pointer: coarse) { .term-tabs button { height: 38px; font-size: 13px; } }
   .term-footer { padding: 4px 14px; font-size: 11px; font-family: var(--mono); color: var(--muted);
                  background: var(--chip); border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-shrink: 0; }
 
@@ -244,6 +261,7 @@
   .member-tabs { margin-top: 4px; }
   .m .assistant-note { margin: 8px 0; font-size: 13px; line-height: 1.45; color: var(--muted, inherit); overflow-wrap: anywhere; }
   .m .assistant-note code { font-family: var(--mono); font-weight: 600; white-space: nowrap; }
+  @media (pointer: coarse) { .m.assistant .action-row button { min-height: 44px; padding: 0 16px; } }
   .action-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .action-row button { font: inherit; font-size: 12px; cursor: pointer; padding: 5px 9px;
     background: var(--chip); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; }
@@ -396,7 +414,8 @@
     <span class="meta"><span class="status-dot"></span><span id="host-name">…</span>
       · room generation <b id="gen">–</b> · updated <span id="updated">–</span>
       <span class="stale-msg">· connection lost, retrying</span></span>
-    <button class="top-action" onclick="openTerminal(null)">Host shell</button>
+    <button class="top-action" id="shell-button" onclick="openTerminal(null)" title="Shells on this machine, as the hive user. Open as many as you need; each keeps running when you close it">Host shell</button>
+    <button class="top-action" id="assistant-button" onclick="openAssistant()" title="Your Hive helper: start claude, omp or another program in it and ask it to add, move or stop agents" hidden>Assistant</button>
     <button class="top-action" id="attention-link" onclick="showAttention()" hidden>For you</button>
     <button class="top-action" id="mention-alerts" onclick="enableMentionAlerts()">Enable mention alerts</button>
     <button class="top-action" id="identity-button" onclick="openIdentity()">Set your name</button>
@@ -566,6 +585,7 @@
         <button class="term-close" onclick="closeTerminal()" title="Close terminal">✕</button>
       </div>
     </div>
+    <div class="term-tabs" id="term-tabs" role="tablist" aria-label="Host shells" hidden></div>
     <div id="term-container" class="term-container"></div>
     <div id="term-paste-sheet" class="term-paste-sheet" hidden>
       <div class="term-paste-label">Paste here (long-press, then Paste), then Send</div>
@@ -987,7 +1007,8 @@ function renderMembers(everyone) {
     // nothing to wake, restart or open from the dashboard.
     if (m.assistant) return `<div class="m assistant" data-member-card="${esc(m.member)}">
       <div class="top"><span class="name">${esc(m.name || m.member)}</span><span class="badge">assistant</span></div>
-      <p class="assistant-note">Your own helper, not an agent session. It runs in a terminal on your account: <code>hive-assistant</code>. Hive never starts it or types into it.</p>
+      <p class="assistant-note">Your own helper, not an agent session: Hive never sends it messages or types into it. Opened here it runs on the agents' account, without sudo. For full access run <code>hive-assistant</code> in a terminal on your own account.</p>
+      ${dashboardData?.assistant_terminal ? '<div class="action-row"><button type="button" data-open-assistant title="Open the assistant in a terminal here">Open here</button></div>' : ""}
       <div class="last-room"><b>Last Room message</b> · ${last ? ago(last.ts) : "none yet"}<br>${last ? esc(last.body.slice(0, 220)) : "No message from the assistant in the Room tail."}</div>
     </div>`;
     return `<div class="m ${esc(m.state)}" data-member-card="${esc(m.member)}">
@@ -1436,6 +1457,7 @@ function render(d) {
   dashboardData = d;
   tokenRequired = d.token_required !== false;
   $("token-button").hidden = !tokenRequired || Boolean(dashboardToken());
+  $("assistant-button").hidden = !d.assistant_terminal;
   $('identity-button').textContent=d.viewer?.named ? `Beekeeper: ${d.viewer.name} · Change` : 'Set your name';
   const h = d.host;
   $("host-name").textContent = h.hostname + " · " + d.hive_root;
@@ -1724,6 +1746,7 @@ document.addEventListener("click", async e => {
   if (b.dataset.fullMessage) return readFullMessage(b.dataset.fullMessage);
   if (b.dataset.mention) return insertMention(b.dataset.mention);
   if (b.dataset.terminal) return openTerminal(b.dataset.terminal);
+  if (b.dataset.openAssistant !== undefined) return openAssistant();
   if (b.dataset.action) return sendMemberAction(b);
   if (b.dataset.copy) {
     try {
@@ -1780,6 +1803,10 @@ document.addEventListener("keydown", e => {
 let activeTerm = null;
 let activeWs = null;
 let activeMember = null;
+let termKind = "member";   // member: an agent's session. shell: a host shell. assistant: the Hive assistant.
+let shellNumber = 1, shellRows = [], shellMax = 8, shellNote = "";
+let shellPoll = null, shellEndArmed = false, shellEndTimer = null, termOpenSeq = 0;
+try { shellNumber = Math.max(1, Number(localStorage.getItem("hive-shell")) || 1); } catch (_) {}
 let termFontSize = 13;
 let autoFit = true;
 let userSized = false;   // A-/A+ or Fit pressed: stop re-fitting on fold/unfold
@@ -1997,12 +2024,108 @@ function termState(state) {
   name.title = $("term-status").textContent;
 }
 
-function openTerminal(member) {
+function termTitle() {
+  $("term-member-name").textContent = termKind === "member" ? memberName(activeMember)
+    : termKind === "assistant" ? "Hive assistant (hive user)" : `Host shell ${shellNumber} (hive user)`;
+  $("term-badge").textContent = termKind === "member" ? "MEMBER" : termKind === "assistant" ? "ASSISTANT" : "SHELL";
+}
+
+function openAssistant() { openTerminal(null, "assistant"); }
+
+// Host shells. Each is its own tmux session on the hive account, so it keeps
+// running when this window closes. The strip above the terminal lists them,
+// opens one more and ends the one in view.
+async function shellsRequest(body) {
+  const response = await fetch("/api/shells", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  shellRows = data.shells || [];
+  shellMax = data.max || shellMax;
+  return data;
+}
+function renderShellTabs() {
+  const strip = $("term-tabs");
+  const numbers = [...new Set([...shellRows.map(row => row.number), shellNumber])].sort((a, b) => a - b);
+  const html = numbers.map(n => {
+    const row = shellRows.find(r => r.number === n);
+    const title = row ? `Shell ${n}: ${row.command} in ${row.path}` : `Shell ${n}`;
+    return `<button type="button" role="tab" aria-selected="${n === shellNumber}" class="${n === shellNumber ? "active" : ""}" data-shell="${n}" title="${esc(title)}">${n}${row?.command ? ` · ${esc(row.command)}` : ""}</button>`;
+  }).join("")
+    + `<button type="button" data-shell-new title="Open one more shell"${numbers.length >= shellMax ? " disabled" : ""}>+ New</button>`
+    + (shellNote ? `<span class="note" role="status">${esc(shellNote)}</span>` : "")
+    + '<span class="grow"></span>'
+    + `<button type="button" class="end${shellEndArmed ? " armed" : ""}" data-shell-end title="End this shell and everything still running in it">${shellEndArmed ? `End shell ${shellNumber}? Tap again` : "End shell"}</button>`;
+  if (strip.dataset.html === html) return;   // the 5 s refresh must not disturb a strip being scrolled
+  const left = strip.scrollLeft;
+  strip.dataset.html = html;
+  strip.innerHTML = html;
+  strip.scrollLeft = left;
+}
+function useShell(number) {
+  shellNumber = number;
+  shellEndArmed = false; shellNote = "";
+  try { localStorage.setItem("hive-shell", String(number)); } catch (_) {}
+  termTitle();
+  renderShellTabs();
+  if (activeTerm) activeTerm.reset();
+  connectTerminalWs();
+}
+async function refreshShells() {
+  if (termKind !== "shell" || $("term-modal").style.display === "none") return;
+  try { await shellsRequest({action: "list"}); renderShellTabs(); } catch (_) {}
+}
+async function openShells() {
+  const seq = ++termOpenSeq;
+  try { await shellsRequest({action: "list"}); } catch (_) {}   // the connection below says what is wrong
+  if (seq !== termOpenSeq || termKind !== "shell") return;       // closed or changed meanwhile
+  // The shell used last when it still runs, else the first that does, else shell 1, opened now.
+  if (!shellRows.some(row => row.number === shellNumber)) shellNumber = shellRows.length ? shellRows[0].number : 1;
+  termTitle();
+  renderShellTabs();
+  connectTerminalWs();
+  clearInterval(shellPoll);
+  shellPoll = setInterval(refreshShells, 5000);
+}
+{
+  const strip = $("term-tabs");
+  // pointerdown + preventDefault keeps focus (and the soft keyboard) in the terminal.
+  strip.addEventListener("pointerdown", event => { if (event.target.closest("button")) event.preventDefault(); });
+  strip.addEventListener("click", async event => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    try {
+      if (button.dataset.shell) return useShell(Number(button.dataset.shell));
+      if (button.dataset.shellNew !== undefined) return useShell((await shellsRequest({action: "new"})).number);
+      if (button.dataset.shellEnd === undefined) return;
+      // Two taps instead of a confirm(): a browser dialog drops a phone out of full screen.
+      clearTimeout(shellEndTimer);
+      if (!shellEndArmed) {
+        shellEndArmed = true;
+        shellEndTimer = setTimeout(() => { shellEndArmed = false; renderShellTabs(); }, 4000);
+        return renderShellTabs();
+      }
+      shellEndArmed = false;
+      await shellsRequest({action: "end", number: shellNumber});
+      if (shellRows.length) return useShell(shellRows[0].number);
+      shellNumber = 1;
+      try { localStorage.setItem("hive-shell", "1"); } catch (_) {}
+      closeTerminal();
+    } catch (error) {
+      shellNote = error.message;
+      renderShellTabs();
+    }
+  });
+}
+
+function openTerminal(member, kind) {
   if (!history.state?.terminal) history.pushState({ ...(history.state || {}), terminal: true }, "", location.href);
   autoFullscreenTerminal();
   activeMember = member;
-  $("term-member-name").textContent = member ? memberName(member) : "Host shell (hive user)";
-  $("term-badge").textContent = member ? "MEMBER" : "SHELL";
+  termKind = member ? "member" : kind === "assistant" ? "assistant" : "shell";
+  shellEndArmed = false; shellNote = "";
+  termTitle();
+  $("term-tabs").hidden = termKind !== "shell";
+  if (termKind === "shell") renderShellTabs();
 
   userSized = false;
   termMods = { ctrl: false, alt: false };
@@ -2084,7 +2207,7 @@ function openTerminal(member) {
     setTimeout(fitTerminal, 120);
   });
 
-  connectTerminalWs();
+  if (termKind === "shell") openShells(); else connectTerminalWs();
   setSoftKeyboard(false);
 }
 
@@ -2231,10 +2354,11 @@ async function connectTerminalWs() {
   }
   const attempt = ++wsAttempt;
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const target = activeMember || "host shell";
+  const target = activeMember || (termKind === "assistant" ? "the assistant" : `shell ${shellNumber}`);
   const url = activeMember
     ? `${proto}//${window.location.host}/ws/terminal?member=${encodeURIComponent(activeMember)}&mode=steer`
-    : `${proto}//${window.location.host}/ws/shell`;
+    : termKind === "assistant" ? `${proto}//${window.location.host}/ws/assistant`
+    : `${proto}//${window.location.host}/ws/shell?n=${shellNumber}`;
   $("term-status").textContent = `Connecting to ${target}…`; termState("connecting");
 
   // A browser is not told why a socket was refused, so settle the token first.
@@ -2255,6 +2379,7 @@ async function connectTerminalWs() {
     if (activeWs !== socket) return;
     $("term-status").textContent = `Connected to ${target}`; termState("connected");
     fitTerminal();
+    setTimeout(refreshShells, 400);   // a shell opened by this connection now shows what runs in it
   };
 
   socket.onmessage = evt => {
@@ -2273,7 +2398,7 @@ async function connectTerminalWs() {
   };
 
   socket.onclose = () => {
-    if (activeWs === socket) { $("term-status").textContent = `Disconnected from ${target}.`; termState("down"); }
+    if (activeWs === socket) { $("term-status").textContent = `Disconnected from ${target}.`; termState("down"); refreshShells(); }
   };
 
   socket.onerror = () => {
@@ -2294,6 +2419,8 @@ window.addEventListener("popstate", () => {
 
 function hideTerminal() {
   wsAttempt++;  // abandon a connection still waiting for its token
+  termOpenSeq++;
+  clearInterval(shellPoll); shellPoll = null;
   termAutoFull = false;
   leaveFullscreen();  // full screen is for the terminal
   if (activeWs) {

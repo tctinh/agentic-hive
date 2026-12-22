@@ -366,6 +366,18 @@ The **Host shell** button opens a shell on the Hive machine for ordinary Unix
 commands. The screenshot shows a shell in a temporary demo habitat; the
 installed service runs its shell as the non-root `hive` user.
 
+Open as many as you need: the row above the terminal has one tab per shell
+(with the program running in it), **+ New** for one more (up to eight) and
+**End shell** for the one in view, which asks for a second tap. Each shell is
+its own tmux session, so it keeps running when you close the window, lose the
+connection or restart the dashboard.
+
+The **Assistant** button beside it opens a different kind of terminal: the
+Hive assistant, with its operating manual loaded. Start `claude`, `omp` or
+another program there and ask it to add, move or stop agents. See
+[docs/assistant.md](docs/assistant.md) for what it may do from the dashboard
+and what needs a terminal on your own account.
+
 ![Browser terminal showing a durable note in a temporary demo habitat](docs/dashboard-terminal.png)
 
 ### Several Beekeepers, each with a name

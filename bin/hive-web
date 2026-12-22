@@ -20,6 +20,10 @@ GET /api/devlog  Read one Markdown article with bundled media
 GET /api/devlog-media Serve bundled images/GIFs/video, including byte ranges
 POST /api/room-done  Dismiss one Beekeeper notification
 POST /api/auth       Check the dashboard token (200) without changing anything
+POST /api/shells     List the Beekeeper's host shells, open one more, end one
+
+/ws/terminal?member=  an agent's terminal      /ws/shell?n=  host shell n
+/ws/assistant         the assistant's terminal (hive-assistant --dashboard)
 
 Runs as the unprivileged hive user. Telemetry is a hint; process state wins.
 """
@@ -292,15 +296,20 @@ class Cpu:
 CPU = Cpu()
 
 
-def tmux_cmd(*args):
+def hive_user_prefix():
+    """What puts a command on the shared account when the dashboard runs as another."""
     user = os.environ.get("HIVE_USER", "hive")
     try:
         current_user = pwd.getpwuid(os.getuid()).pw_name
     except Exception:
         current_user = ""
     if current_user != user and shutil.which("sudo"):
-        return ["sudo", "-u", user, "-n", "tmux"] + list(args)
-    return ["tmux"] + list(args)
+        return ["sudo", "-u", user, "-n"]
+    return []
+
+
+def tmux_cmd(*args):
+    return hive_user_prefix() + ["tmux"] + list(args)
 
 
 def set_winsize(fd, rows, cols):
@@ -389,17 +398,42 @@ WEB_MANIFEST = {
 }
 
 HOST_SHELL_SESSION = "beekeeper-shell"
+HOST_SHELL_MAX = 8
+ASSISTANT_SESSION = "beekeeper-assistant"
 
 
-def host_shell_command(actor, cwd):
-    """The dashboard host shell lives in its own tmux session, so it outlives
-    a closed tab, a dropped phone connection or a dashboard restart. One
-    session per named Beekeeper keeps identities apart; names stay outside
-    the hive-* member namespace."""
-    name = HOST_SHELL_SESSION
+def host_shell_name(actor, number=1):
+    """The tmux session of one dashboard shell. The first keeps the name it
+    always had. A later one carries its number right after the prefix, where
+    no Beekeeper's name can land (theirs always follows a dash). Names stay
+    outside the hive-* member namespace."""
+    name = HOST_SHELL_SESSION + (str(number) if number > 1 else "")
+    if actor:
+        name += "-" + re.sub(r'[^A-Za-z0-9_-]', '_', actor)
+    return name
+
+
+def host_shells(actor):
+    """This Beekeeper's running dashboard shells: number, what runs there, where."""
+    names = {host_shell_name(actor, n): n for n in range(1, HOST_SHELL_MAX + 1)}
+    listed = subprocess.run(
+        tmux_cmd("list-sessions", "-F", "#{session_name}\t#{pane_current_command}\t#{pane_current_path}"),
+        capture_output=True, text=True)
+    rows = []
+    for line in listed.stdout.splitlines():
+        name, command, path = (line.split("\t") + ["", ""])[:3]
+        if name in names:
+            rows.append({"number": names[name], "command": command, "path": path})
+    return sorted(rows, key=lambda row: row["number"])
+
+
+def host_shell_command(actor, cwd, number=1):
+    """A dashboard host shell lives in its own tmux session, so it outlives
+    a closed tab, a dropped phone connection or a dashboard restart. Each
+    named Beekeeper has their own shells, which keeps identities apart."""
+    name = host_shell_name(actor, number)
     env = ["env", "-u", "HIVE_MEMBER", "TERM=xterm-256color"]
     if actor:
-        name = f"{HOST_SHELL_SESSION}-{re.sub(r'[^A-Za-z0-9_-]', '_', actor)}"
         env += [f"HIVE_MEMBER={actor}", f"HIVE_ROOT={HIVE_ROOT}"]
     shell = shutil.which("bash") or "/bin/bash"
     if subprocess.run(tmux_cmd("has-session", "-t", f"={name}"), capture_output=True).returncode != 0:
@@ -408,6 +442,31 @@ def host_shell_command(actor, cwd):
         subprocess.run(tmux_cmd("set-option", "-t", f"={name}:", "status", "off"), capture_output=True)
     command = tmux_cmd("attach-session", "-t", f"={name}")
     return command, f"={name}"
+
+
+def new_host_shell(actor, cwd):
+    """Open one more shell under the lowest free number and say which."""
+    used = {row["number"] for row in host_shells(actor)}
+    free = [n for n in range(1, HOST_SHELL_MAX + 1) if n not in used]
+    if not free:
+        raise ValueError(f"{HOST_SHELL_MAX} shells are open; end one you no longer need first")
+    host_shell_command(actor, cwd, free[0])
+    return free[0]
+
+
+def end_host_shell(actor, number):
+    """End one shell and whatever still runs in it. False when it was not running."""
+    name = host_shell_name(actor, number)
+    return subprocess.run(tmux_cmd("kill-session", "-t", f"={name}"), capture_output=True).returncode == 0
+
+
+def assistant_command():
+    """The dashboard's assistant terminal. hive-assistant --dashboard starts
+    or attaches its tmux session on the shared account, and prints its own
+    errors into the terminal the Beekeeper is looking at."""
+    command = ["env", "-u", "TMUX", "-u", "TMUX_PANE", f"HIVE_ROOT={HIVE_ROOT}",
+               str(BIN_DIR / "hive-assistant"), "--dashboard"]
+    return hive_user_prefix() + command, f"={ASSISTANT_SESSION}"
 
 
 class TerminalBridge:
@@ -835,6 +894,7 @@ def state(viewer=None):
         "hive_root": str(HIVE_ROOT),
         "runtime": {"executable": str(Path(__file__).resolve()), "share": str(SHARE)},
         "token_required": not TOKEN_DISABLED,
+        "assistant_terminal": (BIN_DIR / "hive-assistant").is_file(),
         "now": datetime.now().astimezone().isoformat(timespec="seconds"),
         "generation": generation,
         "host": host(),
@@ -1062,7 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
         viewer = browser_beekeeper(getattr(self, "headers", {}))
         url = urlparse(self.path)
         path = url.path
-        if path in ("/ws/terminal", "/ws/shell"):
+        if path in ("/ws/terminal", "/ws/shell", "/ws/assistant"):
             self.handle_websocket(url)
             return
         if path in ("/", "/index.html"):
@@ -1201,7 +1261,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/auth":  # lets the page check a token it was given
             self._send(200, json.dumps({"ok": True}), "application/json")
             return
-        if self.path in ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile", "/api/quota/refresh", "/api/workspace", "/api/workspace-member"):
+        if self.path in ("/api/steer", "/api/member", "/api/room", "/api/room-done", "/api/identity", "/api/member-profile", "/api/quota/refresh", "/api/workspace", "/api/workspace-member", "/api/shells"):
             try:
                 if self.path == "/api/quota/refresh":
                     if not shutil.which("agy"):
@@ -1214,6 +1274,23 @@ class Handler(BaseHTTPRequestHandler):
                 req = self._json_request()
                 viewer = browser_beekeeper(self.headers)
                 actor_member = viewer["member"]
+                if self.path == "/api/shells":
+                    # The Beekeeper's own dashboard shells: list them, open one more, end one.
+                    who = actor_member if viewer["named"] else None
+                    action = req.get("action", "list")
+                    result = {"ok": True, "max": HOST_SHELL_MAX}
+                    if action == "new":
+                        result["number"] = new_host_shell(who, str(HIVE_ROOT / "projects"))
+                    elif action == "end":
+                        number = req.get("number")
+                        if type(number) is not int or not 1 <= number <= HOST_SHELL_MAX:
+                            raise ValueError("shell number required")
+                        result["ended"] = end_host_shell(who, number)
+                    elif action != "list":
+                        raise ValueError("action must be list, new or end")
+                    result["shells"] = host_shells(who)
+                    self._send(200, json.dumps(result), "application/json")
+                    return
                 if self.path == "/api/member-profile":
                     member = req.get("member")
                     if not isinstance(member, str) or not MEMBER_RE.fullmatch(member) or is_beekeeper(member):
@@ -1355,12 +1432,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         qs = parse_qs(url.query)
         host_shell = False
+        shell_number = 1
         if url.path == "/ws/shell":
             mode = "steer"
             host_shell = True
             session_name = None
             command = None
             cwd = str(HIVE_ROOT / "projects")
+            try:
+                shell_number = int(qs.get("n", ["1"])[0])
+            except ValueError:
+                shell_number = 0
+            if not 1 <= shell_number <= HOST_SHELL_MAX:
+                self._send(400, "unknown shell\n", "text/plain")
+                return
+        elif url.path == "/ws/assistant":
+            mode = "steer"
+            command, session_name = assistant_command()
+            cwd = None
         else:
             member = qs.get("member", [""])[0]
             mode = qs.get("mode", ["steer"])[0]
@@ -1399,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
 
         actor = browser_beekeeper(self.headers)
         if host_shell:
-            command, session_name = host_shell_command(actor["member"] if actor["named"] else None, cwd)
+            command, session_name = host_shell_command(actor["member"] if actor["named"] else None, cwd, shell_number)
         bridge = TerminalBridge(command, mode, self.request, session_name, cwd, actor=actor["member"] if actor["named"] else None)
         bridge.start()
         try:

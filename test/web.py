@@ -892,6 +892,102 @@ while True:
         finally:
             tmux("kill-server")
 
+    def test_host_shell_names_keep_numbers_and_beekeepers_apart(self):
+        self.assertEqual(web.host_shell_name(None), "beekeeper-shell")  # the name it always had
+        self.assertEqual(web.host_shell_name(None, 3), "beekeeper-shell3")
+        self.assertEqual(web.host_shell_name("beekeeper-tinh"), "beekeeper-shell-beekeeper-tinh")
+        self.assertEqual(web.host_shell_name("beekeeper-tinh", 2), "beekeeper-shell2-beekeeper-tinh")
+        # No name a Beekeeper can choose lands on another one's shell, or on a numbered one.
+        actors = (None, "beekeeper-2", "beekeeper-x", "beekeeper-x-2", "beekeeper-shell2")
+        names = {web.host_shell_name(actor, n) for actor in actors for n in range(1, web.HOST_SHELL_MAX + 1)}
+        self.assertEqual(len(names), len(actors) * web.HOST_SHELL_MAX)
+        self.assertFalse(any(name.startswith("hive-") for name in names | {web.ASSISTANT_SESSION}))
+
+    def test_dashboard_opens_lists_and_ends_host_shells(self):
+        tmp = tempfile.mkdtemp()
+        env = {"TMUX_TMPDIR": tmp, "HIVE_USER": pwd_name()}
+        tmux = lambda *a: subprocess.run(["tmux", *a], env={**os.environ, **env}, capture_output=True, text=True)
+        shells = lambda data: [row["number"] for row in data["shells"]]
+        with patch.dict(os.environ, env):
+            try:
+                self.assertEqual(self.request("/api/shells", {"action": "list"}), (200, {"ok": True, "max": 8, "shells": []}))
+                self.assertEqual(self.request("/api/shells", {}), (200, {"ok": True, "max": 8, "shells": []}))
+                status, first = self.request("/api/shells", {"action": "new"})
+                self.assertEqual((status, first["number"], shells(first)), (200, 1, [1]))
+                status, second = self.request("/api/shells", {"action": "new"})
+                self.assertEqual((status, second["number"], shells(second)), (200, 2, [1, 2]))
+                self.assertEqual(second["shells"][0]["command"], "bash")
+                self.assertEqual(second["shells"][0]["path"], str(self.root / "projects"))
+                self.assertEqual(tmux("has-session", "-t", "=beekeeper-shell2").returncode, 0)
+                self.assertIn("status off", tmux("show-options", "-t", "=beekeeper-shell2:", "status").stdout)
+                # A named Beekeeper has shells of their own.
+                self.assertEqual(self.request("/api/identity", {"name": "mina"})[0], 200)
+                status, theirs = self.request("/api/shells", {"action": "new"}, cookie="hive_beekeeper=mina")
+                self.assertEqual((theirs["number"], shells(theirs)), (1, [1]))
+                self.assertEqual(tmux("has-session", "-t", "=beekeeper-shell-beekeeper-mina").returncode, 0)
+                self.assertEqual(shells(self.request("/api/shells", {"action": "list"})[1]), [1, 2])
+                # Two shells are two shells: what one exports the other does not have.
+                tmux("send-keys", "-t", "=beekeeper-shell2:", "export WHICH=two; clear", "Enter")
+                for target in ("=beekeeper-shell:", "=beekeeper-shell2:"):
+                    tmux("send-keys", "-t", target, "echo which=[$WHICH]", "Enter")
+                seen = {}
+                for _ in range(50):
+                    seen = {t: tmux("capture-pane", "-p", "-t", t).stdout for t in ("=beekeeper-shell:", "=beekeeper-shell2:")}
+                    if "which=[]" in seen["=beekeeper-shell:"] and "which=[two]" in seen["=beekeeper-shell2:"]:
+                        break
+                    time.sleep(0.1)
+                self.assertIn("which=[]", seen["=beekeeper-shell:"])
+                self.assertIn("which=[two]", seen["=beekeeper-shell2:"])
+                # Ending one leaves the others; its number is the next one handed out.
+                status, ended = self.request("/api/shells", {"action": "end", "number": 1})
+                self.assertEqual((status, ended["ended"], shells(ended)), (200, True, [2]))
+                self.assertNotEqual(tmux("has-session", "-t", "=beekeeper-shell").returncode, 0)
+                self.assertEqual(tmux("has-session", "-t", "=beekeeper-shell-beekeeper-mina").returncode, 0)
+                self.assertEqual(self.request("/api/shells", {"action": "end", "number": 1})[1]["ended"], False)
+                self.assertEqual(self.request("/api/shells", {"action": "new"})[1]["number"], 1)
+                # There is a limit, and it says what to do.
+                for _ in range(web.HOST_SHELL_MAX - 2):
+                    self.assertEqual(self.request("/api/shells", {"action": "new"})[0], 200)
+                status, full = self.request("/api/shells", {"action": "new"})
+                self.assertEqual(status, 400)
+                self.assertIn("8 shells are open; end one", full["error"])
+                for bad in ({"action": "end"}, {"action": "end", "number": 0}, {"action": "end", "number": 9},
+                            {"action": "end", "number": "2"}, {"action": "end", "number": True}, {"action": "restart"}):
+                    self.assertEqual(self.request("/api/shells", bad)[0], 400, bad)
+                self.assertEqual(len(shells(self.request("/api/shells", {"action": "list"})[1])), web.HOST_SHELL_MAX)
+                self.assertEqual(self.request("/api/shells", {"action": "end", "number": 2}, origin="https://evil.example")[0], 403)
+            finally:
+                tmux("kill-server")
+
+    def test_shell_and_assistant_terminals_attach_the_session_asked_for(self):
+        def upgrade(path):
+            handler = object.__new__(web.Handler)
+            handler.headers = {"Upgrade": "websocket", "Origin": "http://hive.local", "Host": "hive.local",
+                               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", **self.auth}
+            handler.request = object()
+            handler.send_response = handler.send_header = handler.end_headers = lambda *args: None
+            refused = []
+            handler._send = lambda status, *rest: refused.append(status)
+            with patch.object(web, "TerminalBridge") as bridge, \
+                    patch.object(web, "host_shell_command", side_effect=lambda actor, cwd, number=1: (["attach"], "=" + web.host_shell_name(actor, number))) as shell:
+                bridge.return_value.running = False
+                handler.handle_websocket(web.urlparse(path))
+            return refused, bridge.call_args, shell.call_args
+        refused, bridge, shell = upgrade("/ws/shell")
+        self.assertEqual((refused, bridge.args[3], shell.args[2]), ([], "=beekeeper-shell", 1))
+        refused, bridge, shell = upgrade("/ws/shell?n=3")
+        self.assertEqual((refused, bridge.args[3], shell.args[2]), ([], "=beekeeper-shell3", 3))
+        for bad in ("0", "9", "-1", "two", "1.5"):
+            self.assertEqual(upgrade("/ws/shell?n=" + bad), ([400], None, None), bad)  # refused before any session is made
+        # The assistant: the launcher itself is the terminal's program, so its errors show there.
+        refused, bridge, shell = upgrade("/ws/assistant")
+        self.assertEqual((refused, shell), ([], None))
+        self.assertEqual(bridge.args[0][-2:], [str(web.BIN_DIR / "hive-assistant"), "--dashboard"])
+        self.assertIn(f"HIVE_ROOT={self.root}", bridge.args[0])
+        self.assertEqual(bridge.args[0][:5], ["env", "-u", "TMUX", "-u", "TMUX_PANE"])  # attach, never switch a client
+        self.assertEqual((bridge.args[1], bridge.args[3]), ("steer", "=beekeeper-assistant"))
+        self.assertIs(self.get_json("/api/state")[1]["assistant_terminal"], True)
+
     def test_quota_refresh_and_antigravity_state(self):
         self.assertEqual(self.request("/api/quota/refresh", {}, origin="https://evil.example")[0], 403)
         bin_dir = self.root / "fake-agy-bin"

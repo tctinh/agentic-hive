@@ -13,6 +13,7 @@ const $ = id => {
 };
 const document = {querySelectorAll: () => []};
 let currentTeam = '', memberTabChosen = true, currentMemberTab = 'inactive';
+let dashboardData = {assistant_terminal: true};
 const esc = value => String(value), ago = () => 'now', updateRecipients = () => {};
 eval(html.slice(start, end));
 
@@ -48,12 +49,21 @@ renderMembers([{member: 'astra-master', state: 'dead'}]);
 assert($('members').innerHTML.includes('data-action="wake"'));
 
 // The Beekeeper's own assistant has a name here but no session Hive runs:
-// its card explains where it lives and offers nothing to wake, stop or open.
+// its card explains where it lives and offers nothing to wake, stop or steer.
+// Its one control opens the dashboard's own assistant terminal.
 renderMembers([{member: 'helper', name: 'helper', state: 'never', running: false, assistant: true}]);
 card = $('members').innerHTML;
 assert(card.includes('<span class="badge">assistant</span>'));
 assert(card.includes('<code>hive-assistant</code>'));
+assert(card.includes("Opened here it runs on the agents' account, without sudo"));
 for (const control of ['data-action=', 'data-terminal=', 'data-copy=', 'data-edit-member=']) assert(!card.includes(control), control);
+assert.equal(card.split('<button').length - 1, 1);
+assert(card.includes('data-open-assistant'));
+// A dashboard installed without the launcher offers no way in that would fail.
+dashboardData = {assistant_terminal: false};
+renderMembers([{member: 'helper', name: 'helper', state: 'never', running: false, assistant: true}]);
+assert(!$('members').innerHTML.includes('<button'));
+dashboardData = {assistant_terminal: true};
 
 currentMemberTab = 'idle';
 renderMembers([{member: 'astra-master', state: 'idle'}]);

@@ -116,9 +116,61 @@ class Launcher(Case):
         done = self.run_cmd("hive-assistant", "--no-attach")  # HIVE_USER is the account running this
         self.assertEqual(done.returncode, 1)
         self.assertIn("Beekeeper's own account", done.stderr)
+        self.assertIn("use its Assistant button", done.stderr)  # the way in from the dashboard
         self.assertFalse(self.folder.exists())
         self.assertFalse(self.session("hive-assistant"))
         self.assertFalse((self.root / "members/assistant").exists())
+
+    def test_the_dashboards_assistant_runs_on_the_shared_account_and_is_told_so(self):
+        # hive-web runs as the agents' account and starts it with --dashboard.
+        done = self.run_cmd("hive-assistant", "--dashboard", "--no-attach")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # Its own session: beside the dashboard's shells, outside the hive-* names of agents.
+        self.assertTrue(self.session("beekeeper-assistant"))
+        self.assertFalse(self.session("hive-assistant"))
+        self.assertIn("status off", self.run_ok("tmux", "show-options", "-t", "=beekeeper-assistant:", "status"))
+        environment = self.run_ok("tmux", "show-environment", "-t", "=beekeeper-assistant").splitlines()
+        for line in ("HIVE_MEMBER=assistant", "HIVE_ASSISTANT=1", "HIVE_ASSISTANT_WHERE=dashboard"):
+            self.assertIn(line, environment)
+        # The manual says where the program is and what it cannot do there.
+        manual = (self.folder / "AGENTS.md").read_text()
+        self.assertIn(f"This account: `{ME}`, the one every agent shares", manual)
+        self.assertIn("You have no more access than they have", manual)
+        self.assertIn(f"Wherever the manual shows `sudo -u {ME}`, leave it out", manual)
+        self.assertIn("You cannot use `sudo`", manual)
+        self.assertNotIn("Only this account can read or write it", manual)
+        self.assertIn((REPO / "share/assistant-instruction.md").read_text(), manual)
+        # Hive knows the name as an assistant's, so it is never prompted or woken.
+        self.assertTrue((self.root / "members/assistant/state/assistant.json").is_file())
+        refused = self.run_cmd("hive-member", "send", "assistant", "hello")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, "")
+        # A program typed there gets that manual.
+        for _ in range(50):
+            if "Assistant button comes back to it" in self.run_ok("tmux", "capture-pane", "-p", "-J", "-t", "=beekeeper-assistant:0.0"):
+                break
+            time.sleep(0.1)
+        self.run_ok("tmux", "send-keys", "-t", "=beekeeper-assistant:0.0", "claude", "Enter")
+        typed = self.record("claude", "assistant")["args"]
+        self.assertIn("--append-system-prompt <!-- Written by hive-assistant", typed)
+        self.assertIn("the one every agent shares", typed)
+        # status and stop reach that session, not the Beekeeper's own.
+        status = self.run_ok("hive-assistant", "status", "--dashboard")
+        self.assertIn("running as 'assistant' in tmux session beekeeper-assistant", status)
+        self.assertIn("shared with every agent; no sudo", status)
+        self.assertIn("stopped", self.run_ok("hive-assistant", "stop", "--dashboard"))
+        self.assertFalse(self.session("beekeeper-assistant"))
+
+    def test_dashboard_mode_is_for_the_shared_account_only(self):
+        done = self.assistant("--dashboard", "--no-attach")  # as the Beekeeper's own account
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("--dashboard is what the dashboard runs", done.stderr)
+        self.assertFalse(self.folder.exists())
+        self.assertFalse(self.session("beekeeper-assistant"))
+        # And the Beekeeper's own assistant is untouched by it: full-access wording, its own session.
+        self.assertEqual(self.assistant("--no-attach").returncode, 0)
+        self.assertTrue(self.session("hive-assistant"))
+        self.assertIn("Only this account can read or write it", (self.folder / "AGENTS.md").read_text())
 
     def test_start_gives_a_private_folder_a_manual_a_name_and_a_session(self):
         done = self.assistant("--no-attach", "fake-agent", "--model", "x")

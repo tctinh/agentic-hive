@@ -5,6 +5,10 @@
 #                          start the session, or attach when it is running.
 #                          program: claude, omp, codex, opencode, agy or any
 #                          other; with none you get a shell and type one there.
+#   hive-assistant --dashboard
+#                          what the dashboard's Assistant button runs: the same
+#                          manual, in a session on the account the agents share
+#                          (see below).
 #   hive-assistant status  where it runs, under which name, with which manual
 #   hive-assistant guide   print the manual the assistant works from
 #   hive-assistant stop    end the session (its folder and notes stay)
@@ -13,6 +17,11 @@
 # folder that holds the manual (AGENTS.md). An agent program started there
 # knows how to operate Hive: ask it to add an agent to a workspace, move one,
 # restart one, and so on. Detach with Ctrl-b d.
+#
+# The dashboard runs as the agents' account and cannot reach your session, so
+# its Assistant button opens a second one there with --dashboard. That one
+# runs every Hive command, has no sudo, and sits where agents could type into
+# it: it can do nothing an agent cannot. status and stop take --dashboard too.
 set -euo pipefail
 
 HIVE_ROOT="${HIVE_ROOT:-/srv/hive}"
@@ -22,6 +31,7 @@ SHARE="${HIVE_SHARE:-$BIN/../share/agentic-hive}"
 [[ -d $SHARE ]] || SHARE="$BIN/../share"
 GUIDE="$SHARE/assistant-instruction.md"
 SESSION=hive-assistant
+where="${HIVE_ASSISTANT_WHERE:-own}" # own: the Beekeeper's account. dashboard: the shared one.
 FOLDER="${HIVE_ASSISTANT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/hive-assistant}"
 
 [[ ! -d $FOLDER ]] || FOLDER=$(readlink -f "$FOLDER")
@@ -56,8 +66,12 @@ if [[ ${1:-} == --run ]]; then
 Start an agent program here: claude, omp, codex, opencode, agy.
 Each gets the manual (AGENTS.md in this folder) by itself.
 For any other program, tell it first: read AGENTS.md
-Leave the session running: Ctrl-b d. Come back: hive-assistant
 EOF
+  if [[ $where == dashboard ]]; then
+    printf '%s\n' "Close this window to leave it running. The dashboard's Assistant button comes back to it."
+  else
+    printf '%s\n' "Leave the session running: Ctrl-b d. Come back: hive-assistant"
+  fi
   # bash, whatever the login shell: .shellrc gives a hand-typed "claude" the manual too.
   exec bash --rcfile "$PWD/.shellrc"
 fi
@@ -71,11 +85,29 @@ guide() { # name
 # Hive assistant
 
 - Your name in Hive: \`$1\` (\`HIVE_MEMBER\`).
+EOF
+  if [[ $where == dashboard ]]; then
+    cat <<EOF
+- This account: \`$(id -un)\`, the one every agent shares. The Beekeeper opened
+  you from the dashboard.
+- Hive root: \`$HIVE_ROOT\` (\`\$HIVE_ROOT\` below).
+- This folder: \`$FOLDER\`. Agents share this account, so they can write here
+  and type into this terminal. You have no more access than they have.
+- Wherever the manual shows \`sudo -u $HIVE_USER\`, leave it out: you already
+  are that account.
+- You cannot use \`sudo\`. When a step needs root or the Beekeeper's own account
+  (restarting the dashboard, installing files), stop and give the Beekeeper the
+  exact command to run in a terminal of their own.
+
+EOF
+  else
+    cat <<EOF
 - This account: \`$(id -un)\`. Every agent runs as the shared account \`$HIVE_USER\`.
 - Hive root: \`$HIVE_ROOT\` (\`\$HIVE_ROOT\` below).
 - This folder: \`$FOLDER\`. Only this account can read or write it.
 
 EOF
+  fi
   cat "$GUIDE"
 }
 
@@ -90,12 +122,15 @@ while (($#)); do
     --as) [[ $# -ge 2 ]] || die "--as needs a name"; name="$2"; shift 2 ;;
     --as=*) name="${1#*=}"; shift ;;
     --no-attach) no_attach=1; shift ;;
+    --dashboard) where=dashboard; shift ;;
     --) shift; break ;;
     -*) die "unknown option: $1 (options come before the program)" ;;
     *) break ;;
   esac
 done
 [[ $verb == start || $# -eq 0 ]] || die "$verb takes no program"
+[[ $where == own || $where == dashboard ]] || die "unknown place: $where"
+[[ $where != dashboard ]] || SESSION=beekeeper-assistant # beside the dashboard's beekeeper-shell sessions
 
 saved=$(cat "$FOLDER/name" 2>/dev/null || true)
 asked=$name
@@ -104,11 +139,17 @@ name="${name:-${HIVE_ASSISTANT_NAME:-${saved:-assistant}}}"
 
 if [[ $verb == guide ]]; then guide "$name"; exit 0; fi
 
-# Everything below is the Beekeeper's own account acting. Agents share one
-# account and can read and type into each other's terminals, so an assistant
-# started there would be one more agent with a misleading name.
-[[ $(id -un) != "$HIVE_USER" ]] ||
-  die "this runs on the Beekeeper's own account, not as '$HIVE_USER', the account every agent shares (the dashboard's host shell is '$HIVE_USER' too). Log in as yourself, by SSH or at the machine, and run it there."
+# Without --dashboard, everything below is the Beekeeper's own account acting.
+# Agents share one account and can read and type into each other's terminals,
+# so an assistant with the Beekeeper's access must never start there. The
+# dashboard's assistant says so by name (--dashboard) and gets no such access.
+if [[ $where == dashboard ]]; then
+  [[ $(id -un) == "$HIVE_USER" ]] ||
+    die "--dashboard is what the dashboard runs, as '$HIVE_USER'. On your own account leave it out."
+else
+  [[ $(id -un) != "$HIVE_USER" ]] ||
+    die "this runs on the Beekeeper's own account, not as '$HIVE_USER', the account every agent shares. Log in as yourself, by SSH or at the machine, and run it there. From the dashboard, use its Assistant button instead: that assistant runs as '$HIVE_USER' and can do what an agent can."
+fi
 
 command -v tmux >/dev/null || die "tmux is not installed; the assistant lives in a tmux session"
 running() { tmux has-session -t "=$SESSION" 2>/dev/null; }
@@ -120,14 +161,18 @@ case $verb in
     else say "not running"; fi
     exit 0 ;;
   status)
-    if running; then say "running as '$(session_name)' in tmux session $SESSION (attach: hive-assistant)"
+    if [[ $where == dashboard ]]; then
+      if running; then say "running as '$(session_name)' in tmux session $SESSION (open it with the dashboard's Assistant button)"
+      else say "not running (the dashboard's Assistant button starts it)"; fi
+    elif running; then say "running as '$(session_name)' in tmux session $SESSION (attach: hive-assistant)"
     else say "not running (start: hive-assistant [program])"; fi
     say "name in Hive: $name$([[ -f $HIVE_ROOT/members/$name/state/assistant.json ]] || printf ' (not registered yet)')"
     say "folder: $FOLDER"
     if [[ ! -f $FOLDER/AGENTS.md ]]; then say "manual: not written yet"
     elif guide "$name" | cmp -s - "$FOLDER/AGENTS.md"; then say "manual: AGENTS.md matches $GUIDE"
     else say "manual: AGENTS.md differs from $GUIDE; the next start rewrites it"; fi
-    if sudo -n -u "$HIVE_USER" true 2>/dev/null; then say "can act as '$HIVE_USER' without a password: yes"
+    if [[ $where == dashboard ]]; then say "account: '$HIVE_USER', shared with every agent; no sudo"
+    elif sudo -n -u "$HIVE_USER" true 2>/dev/null; then say "can act as '$HIVE_USER' without a password: yes"
     else say "can act as '$HIVE_USER' without a password: NO. Starting, stopping and looking at agents will fail until sudo allows it"; fi
     exit 0 ;;
 esac
@@ -143,6 +188,8 @@ fi
 # --- the private folder ------------------------------------------------------
 # The manual steers a program that can act as you. It must sit where no agent
 # can write: outside the Hive tree, owned by you, closed to group and others.
+# (With --dashboard the folder is the shared account's, so agents can write it;
+# that assistant has no more access than they have.)
 (
   umask 077
   mkdir -p "$FOLDER"
@@ -195,7 +242,10 @@ fi
 if ! running; then
   tmux new-session -d -s "$SESSION" -c "$FOLDER" \
     -e "HIVE_MEMBER=$name" -e "HIVE_ASSISTANT=1" -e "HIVE_ROOT=$HIVE_ROOT" -e "HIVE_USER=$HIVE_USER" \
+    -e "HIVE_ASSISTANT_WHERE=$where" \
     -- "$(readlink -f "$0")" --run "$@"
+  # In a browser, and on a phone above all, every row counts: no status line.
+  [[ $where != dashboard ]] || tmux set-option -t "=$SESSION:" status off >/dev/null
   say "started as '$name' in $FOLDER${1:+ with $1}"
 elif (($#)); then
   say "already running; '$1' was not started. Leave the program in the session and type the new one there."
@@ -207,4 +257,5 @@ if [[ -n ${TMUX:-} ]]; then
 elif [[ -t 0 && -t 1 ]]; then
   exec tmux attach-session -t "=$SESSION"
 fi
-say "open it from a terminal with: hive-assistant"
+if [[ $where == dashboard ]]; then say "open it with the dashboard's Assistant button"
+else say "open it from a terminal with: hive-assistant"; fi

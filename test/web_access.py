@@ -171,6 +171,15 @@ class Access(unittest.TestCase):
         self.assertEqual(self.bridges(1), 1)
 
     # ----------------------------------------------------------------- token
+    def test_no_token_mode_keeps_host_and_origin_checks(self):
+        with patch.object(web, "TOKEN_DISABLED", True):
+            status = self.call("POST", "/api/not-a-route", host="127.0.0.1")[0]
+            self.assertNotIn(status, (401, 403, 503))
+            self.assertEqual(self.call("POST", "/api/not-a-route", host="evil.example")[0], 403)
+            crossed = self.call("POST", "/api/not-a-route", host="127.0.0.1",
+                                headers={"Origin": "https://evil.example"})[0]
+            self.assertEqual(crossed, 403)
+
     def test_every_post_needs_the_token(self):
         for path in POSTS:
             for token in (None, "wrong-token-wrong-token", self.token[:-1], self.token + "x", self.token.upper() + "!"):

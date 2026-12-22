@@ -657,8 +657,10 @@ $("token-form").addEventListener("submit", async event => {
   } finally { button.disabled = false; }
 });
 // Every POST carries the token; a refusal asks for it once and retries.
+// The server says when it does not use a token (hive-web --no-token).
+let tokenRequired = true;
 window.fetch = async (input, init = {}) => {
-  if (String(init.method || "GET").toUpperCase() !== "POST") return plainFetch(input, init);
+  if (String(init.method || "GET").toUpperCase() !== "POST" || !tokenRequired) return plainFetch(input, init);
   const send = () => plainFetch(input, dashboardToken()
     ? {...init, headers: {...(init.headers || {}), Authorization: `Bearer ${dashboardToken()}`}} : init);
   if (!dashboardToken()) { await askToken(); return send(); }  // dismissed: the refusal is the answer
@@ -1432,6 +1434,8 @@ async function moveToWorkspace(unassign) {
 
 function render(d) {
   dashboardData = d;
+  tokenRequired = d.token_required !== false;
+  $("token-button").hidden = !tokenRequired || Boolean(dashboardToken());
   $('identity-button').textContent=d.viewer?.named ? `Beekeeper: ${d.viewer.name} · Change` : 'Set your name';
   const h = d.host;
   $("host-name").textContent = h.hostname + " · " + d.hive_root;

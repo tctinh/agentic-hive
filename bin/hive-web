@@ -88,6 +88,9 @@ from hive_runtime import lifecycle_state
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 ALLOWED_HOSTS = set(LOOPBACK_HOSTS)  # main() adds the bind address and configured names
 TOKEN_FILE = None  # main() may set it; otherwise HIVE_WEB_TOKEN_FILE or <root>/state/web-token
+# --no-token / HIVE_WEB_TOKEN=off: the Beekeeper protects the dashboard elsewhere (an access
+# policy in front of it). Only the token check goes; host names and the origin check stay.
+TOKEN_DISABLED = False
 TOKEN_MIN_LENGTH = 16
 WS_PROTOCOL = "hive-terminal"
 WS_TOKEN_PREFIX = "hive-token."
@@ -831,6 +834,7 @@ def state(viewer=None):
     return {
         "hive_root": str(HIVE_ROOT),
         "runtime": {"executable": str(Path(__file__).resolve()), "share": str(SHARE)},
+        "token_required": not TOKEN_DISABLED,
         "now": datetime.now().astimezone().isoformat(timespec="seconds"),
         "generation": generation,
         "host": host(),
@@ -993,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._same_origin():
             self._send(403, json.dumps({"ok": False, "error": "cross-origin request denied"}), "application/json")
             return True
+        if TOKEN_DISABLED:
+            return False
         try:
             expected = read_token()
         except ValueError as error:
@@ -1430,7 +1436,7 @@ def quota_refresh_worker(stop):
 
 
 def main():
-    global TOKEN_FILE
+    global TOKEN_FILE, TOKEN_DISABLED
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--address", default=os.environ.get("HIVE_WEB_ADDRESS", "127.0.0.1"),
                     help="bind address (default 127.0.0.1, or HIVE_WEB_ADDRESS)")
@@ -1439,6 +1445,9 @@ def main():
                     help="another name or address browsers use for this dashboard, such as its tailnet name; "
                          "repeatable (also HIVE_WEB_HOSTS, comma separated). 127.0.0.1, localhost and the "
                          "bind address are always served")
+    ap.add_argument("--no-token", action="store_true",
+                    help="do not ask for the token (also HIVE_WEB_TOKEN=off): only when an access policy in front "
+                         "protects the dashboard; anything on this machine that reaches the port can then use it")
     ap.add_argument("--token-file", metavar="PATH",
                     help="secret required for terminals and every change (default HIVE_WEB_TOKEN_FILE or "
                          "<root>/state/web-token); created with mode 0600 when missing")
@@ -1457,6 +1466,7 @@ def main():
         if a.address not in ("", "0.0.0.0", "::"):
             names.append(a.address)
         ALLOWED_HOSTS.update(configured_host(n) for n in names)
+        TOKEN_DISABLED = a.no_token or os.environ.get("HIVE_WEB_TOKEN", "").strip().lower() in ("off", "0", "no", "false")
         token = read_token(create=True)
     except ValueError as error:
         ap.exit(1, f"hive-web: {error}\n")
@@ -1469,7 +1479,9 @@ def main():
         return
     srv = ThreadingHTTPServer((a.address, a.port), Handler)
     print(f"hive-web: serving {HIVE_ROOT} on http://{a.address}:{srv.server_port}/ for hosts "
-          f"{', '.join(sorted(ALLOWED_HOSTS))}; token file {token_path()}", flush=True)
+          f"{', '.join(sorted(ALLOWED_HOSTS))}; "
+          + ("token NOT required (--no-token): protect it in front" if TOKEN_DISABLED else f"token file {token_path()}"),
+          flush=True)
     stop = threading.Event()
     threading.Thread(target=room_dispatch_worker, args=(stop,), daemon=True).start()
     threading.Thread(target=quota_refresh_worker, args=(stop,), daemon=True).start()

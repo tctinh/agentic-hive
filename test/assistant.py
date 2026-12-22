@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -182,7 +183,7 @@ class Launcher(Case):
 unit=$HOME/.config/systemd/user/hive-assistant-web.service pid=$FAKE_LOG.web.pid
 [[ $1 == --user ]] || { echo "not this account's own systemd: $*" >&2; exit 1; }
 shift; printf '%s\\n' "$*" >>"$FAKE_LOG.systemctl"
-stop() { [[ ! -f $pid ]] || { kill "$(cat "$pid")" 2>/dev/null; rm -f "$pid"; }; }
+stop() { [[ -f $pid ]] || return 0; old=$(cat "$pid"); kill "$old" 2>/dev/null; while kill -0 "$old" 2>/dev/null; do sleep 0.05; done; rm -f "$pid"; }
 case "$*" in
   "is-active "*) [[ -f $pid ]] && kill -0 "$(cat "$pid")" ;;
   "disable --now "*) stop ;;
@@ -287,6 +288,168 @@ esac
         for words in (("on", "--host", "https://helper.example.org/"), ("on", "--port", "x"), ("maybe",), ("off", "now")):
             self.assertEqual(self.assistant("web", *words).returncode, 1, words)
         self.assertFalse((self.home / ".config").exists())
+
+    # --------------------------------------------- as a chat page: chat on
+    def fake_chat(self):
+        """uv that "installs" two small servers, omp's settings, and a systemd that runs the units."""
+        installed = self.tmp / "installed.py"
+        installed.write_text('''
+import http.server, json, os, sqlite3, sys
+from pathlib import Path
+port = int(sys.argv[sys.argv.index("--port") + 1])
+machine = "open_terminal" in sys.argv
+with open(os.environ["HOME"] + ("/machine.json" if machine else "/page.json"), "w") as f:
+    json.dump({"env": dict(os.environ), "args": sys.argv, "cwd": os.getcwd()}, f)
+if not machine:
+    db = sqlite3.connect(os.environ["DATA_DIR"] + "/webui.db")
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value JSON, updated_at BIGINT)")
+        db.execute('CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, email TEXT, settings JSON)')
+        for key, name in (("webui.url", None), ("machines.connections", "MACHINE_CONNECTIONS"), ("models.default_params", "DEFAULT_MODEL_PARAMS")):
+            db.execute("INSERT OR IGNORE INTO config VALUES (?, ?, 0)", (key, os.environ[name] if name else json.dumps(os.environ["WEBUI_URL"])))
+        db.execute('INSERT OR IGNORE INTO "user" VALUES (?, ?, NULL)', ("1", os.environ["WEBUI_ADMIN_EMAIL"]))
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = not machine or self.headers.get("Authorization") == "Bearer " + os.environ["OPEN_TERMINAL_API_KEY"]
+        self.send_response(200 if ok else 401)
+        self.end_headers()
+        if ok:
+            self.wfile.write(json.dumps({"agents": [{"id": "acp-omp", "models": [{"id": "maker/first-1"}, {"id": "maker/second"}]}]}).encode())
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer((sys.argv[sys.argv.index("--host") + 1], port), Handler).serve_forever()
+''')
+        for name, text in (("loginctl", "echo yes\n"), ("df", "printf 'head\\nx 1 1 9000000 1 /\\n'\n"), ("omp", """[[ $* == "config get modelRoles --json" ]] && echo '{"value": {"default": "maker/first-1:xhigh"}}'\n"""), ("uv", f"""
+printf '%s\\n' "$*" >>"$FAKE_LOG.uv"
+if [[ $1 == venv ]]; then mkdir -p "${{!#}}/bin"; exit; fi
+bin=$(dirname "$5"); [[ $4 == --python ]] || bin=$(dirname "$(sed 's/.*--python \\([^ ]*\\).*/\\1/' <<<"$*")")
+mkdir -p "$bin/../lib/python3.12/site-packages/open_webui/frontend/static"
+: >"$bin/../lib/python3.12/site-packages/open_webui/frontend/static/loader.js"
+for program in python open-webui; do printf '#!/bin/bash\\nexec /usr/bin/python3 {installed} "$@"\\n' >"$bin/$program"; chmod +x "$bin/$program"; done
+"""), ("systemctl", """
+[[ $1 == --user ]] || { echo "not this account's own systemd: $*" >&2; exit 1; }
+verb=$2; shift 2
+stop() { [[ -f $FAKE_LOG.$1.pid ]] || return 0; old=$(cat "$FAKE_LOG.$1.pid"); kill "$old" 2>/dev/null; while kill -0 "$old" 2>/dev/null; do sleep 0.05; done; rm -f "$FAKE_LOG.$1.pid"; }
+for unit in "$@"; do
+  [[ $unit == *.service ]] || continue
+  case $verb in
+    is-active) [[ -f $FAKE_LOG.$unit.pid ]] && kill -0 "$(cat "$FAKE_LOG.$unit.pid")" || exit 3 ;;
+    stop | disable) stop "$unit" ;;
+    restart) stop "$unit"; file=$HOME/.config/systemd/user/$unit
+      mapfile -t environment < <(sed -n 's/^Environment=//p' "$file")
+      env -i HOME="$HOME" PATH=/usr/bin:/bin TMPDIR="$TMPDIR" "${environment[@]}" $(sed -n 's/^ExecStart=//p' "$file") >"$FAKE_LOG.$unit" 2>&1 &
+      echo $! >"$FAKE_LOG.$unit.pid" ;;
+  esac
+done
+""")):
+            program = self.bin / name
+            program.write_text("#!/usr/bin/env bash\n" + text)
+            program.chmod(0o755)
+        self.addCleanup(self.run_cmd, "systemctl", "--user", "stop", "hive-chat.service", "hive-chat-machine.service")
+        self.chat = self.home / ".local/share/hive-chat"
+
+    def free_pair(self):
+        while True:
+            port = self.free_port()
+            with socket.socket() as s:
+                if port < 65000 and s.connect_ex(("127.0.0.1", port + 1)):
+                    return port
+
+    def page(self, sql, *values):
+        db = sqlite3.connect(self.chat / "data/webui.db")
+        with db:
+            row = db.execute(sql, values).fetchone()
+        db.close()
+        return json.loads(row[0]) if row else None
+
+    def test_chat_on_gives_a_page_with_omp_behind_it(self):
+        self.fake_chat()
+        self.assertIn("is off", self.assistant("chat").stdout)
+        port = self.free_pair()
+        done = self.assistant("chat", "on", "--host", "chat.example.org", "--port", str(port))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("https://chat.example.org/", done.stdout)
+        self.assertIn("new chats use maker/first-1 at effort low", done.stdout)
+        self.assertRegex((self.tmp / "log.uv").read_text(), r"--exclude-newer 20\S+Z open-webui==\S+ open-terminal==\S+")
+        page, machine = (json.loads((self.home / f"{name}.json").read_text()) for name in ("page", "machine"))
+        # Its secrets are in one file of this account: not shown, not in a unit, not on a command line.
+        login = self.assistant("chat", "login").stdout
+        password, key = page["env"]["WEBUI_ADMIN_PASSWORD"], machine["env"]["OPEN_TERMINAL_API_KEY"]
+        self.assertIn(password, login)
+        self.assertEqual(stat.S_IMODE((self.chat / "settings").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.chat.stat().st_mode) & 0o777, 0o700)
+        units = [self.home / ".config/systemd/user" / name for name in ("hive-chat.service", "hive-chat-machine.service")]
+        seen = done.stdout + done.stderr + "".join(u.read_text() for u in units) + " ".join(page["args"] + machine["args"])
+        for secret in (password, key, page["env"]["WEBUI_SECRET_KEY"]):
+            self.assertGreater(len(secret), 30)
+            self.assertNotIn(secret, seen)
+        # Both listen on this machine only, and nothing keeps sudo from asking for a password.
+        for program in (page, machine):
+            self.assertEqual(program["args"][program["args"].index("--host") + 1], "127.0.0.1")
+        for limit in ("NoNewPrivileges", "Protect", "Private", "Restrict", "User="):
+            self.assertNotIn(limit, "".join(u.read_text() for u in units).replace("Restart", ""))
+        self.assertEqual(page["env"]["WEBUI_URL"], "https://chat.example.org")
+        self.assertNotIn("*", page["env"]["CORS_ALLOW_ORIGIN"])
+        # omp starts in the assistant's folder, with its manual and its name.
+        self.assertEqual(machine["cwd"], str(self.folder))
+        self.assertIn("In the chat page", (self.folder / "AGENTS.md").read_text())
+        self.assertTrue((self.root / "members/assistant/state/assistant.json").is_file())
+        self.assertEqual([machine["env"].get(k) for k in ("HIVE_MEMBER", "HIVE_ASSISTANT", "HIVE_ASSISTANT_CHAT", "TMUX")], ["assistant", "1", "1", None])
+        # Every command waits for Allow, in view; the two that would end all agents never run.
+        command = json.loads(machine["env"]["OPEN_TERMINAL_ACP_AGENTS"])["omp"]["command"]
+        self.assertEqual(command, f"omp --config {self.chat}/omp.yml --mode acp")
+        rules = (self.chat / "omp.yml").read_text()
+        self.assertIn("approvalMode: always-ask", rules)
+        self.assertRegex(rules, r'kill-server\*", approval: deny')
+        self.assertNotRegex(rules, r'match: "\*[^}]*allow')
+        settings = self.page('SELECT settings FROM "user"')["ui"]
+        self.assertEqual(settings["params"]["tool_approval_mode"], "ask")
+        self.assertTrue(settings["expandDetails"])
+        self.assertRegex(settings["models"][0], r"^agent:here:acp-omp:maker-first-1-[0-9a-f]{8}$")
+        self.assertIn("selectedMachineId", next(self.chat.glob("programs/lib/python3*/site-packages/open_webui/frontend/static/loader.js")).read_text())
+        # A second "on" keeps the password, the chats and what was chosen in the page.
+        settings["params"]["tool_approval_mode"] = "full"
+        self.page('UPDATE "user" SET settings = ?', json.dumps({"ui": settings}))
+        port = self.free_pair()
+        again = self.assistant("chat", "on", "--port", str(port), "--model", "maker/second", "--effort", "high")
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(len((self.tmp / "log.uv").read_text().splitlines()), 2)  # not installed twice
+        self.assertEqual(self.assistant("chat", "login").stdout, login)
+        settings = self.page('SELECT settings FROM "user"')["ui"]
+        self.assertEqual(settings["params"]["tool_approval_mode"], "full")
+        self.assertRegex(settings["models"][0], "maker-second-")
+        self.assertRegex((self.chat / "omp.yml").read_text(), r'defaultThinkingLevel: high\nmodelRoles: \{ default: maker/second:high \}\n')
+        here, = self.page("SELECT value FROM config WHERE key = 'machines.connections'")
+        self.assertEqual((here["url"], here["key"]), (f"http://127.0.0.1:{port + 1}", key))
+        self.assertIn("is on", self.assistant("chat").stdout)
+        self.assertIn("is off", self.assistant("chat", "off").stdout)
+        self.assertFalse(any(u.exists() for u in units))
+        self.assertTrue((self.chat / "data/webui.db").exists())
+
+    def test_chat_is_refused_where_it_would_do_harm(self):
+        self.fake_chat()
+        self.assertIn("Beekeeper's own account", self.run_cmd("hive-assistant", "chat", "on").stderr)
+        for words in (("on", "--host", "https://chat.example.org/"), ("on", "--port", "80"), ("on", "--effort", "huge"),
+                      ("on", "--model", "a b"), ("on", "now"), ("maybe",), ("off", "now")):
+            self.assertEqual(self.assistant("chat", *words).returncode, 1, words)
+        self.assertIn("outside", self.assistant("chat", "on", HIVE_CHAT_HOME=str(self.root / "chat")).stderr)
+        taken = self.free_pair()
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", taken + 1))
+            other.listen()
+            self.assertIn("already used", self.assistant("chat", "on", "--port", str(taken)).stderr)
+        # Asked for from inside the chat: it would cut itself off, or print its password.
+        inside = {"HIVE_ASSISTANT": "1", "HIVE_ASSISTANT_CHAT": "1"}
+        for verb, words in (("off", "cut the chat"), ("on", "cut the chat"), ("login", "password into the conversation")):
+            done = self.assistant("chat", verb, **inside)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(words, done.stderr)
+        self.assertFalse((self.home / ".config/systemd/user/hive-chat.service").exists())
+
+    def test_in_the_chat_a_root_command_is_handed_to_the_beekeeper(self):
+        done = self.assistant("sudo", "systemctl", "restart", "a b; reboot", HIVE_ASSISTANT="1", HIVE_ASSISTANT_CHAT="1")
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("```sh\nsudo -k -- systemctl restart a\\ b\\;\\ reboot\n```", done.stdout)
+        self.assertFalse((self.tmp / "log.sudo").exists())
 
     # ----------------------------------------------- root is the Beekeeper's
     def ask_for_root(self, sudo, command):

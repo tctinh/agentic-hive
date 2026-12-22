@@ -16,6 +16,8 @@ hive-assistant guide         # print the manual
 hive-assistant stop          # end the session; the folder and notes stay
 hive-assistant web on --host helper.example.org   # the same session in your browser
 hive-assistant web key       # the link that unlocks a browser
+hive-assistant chat on --host chat.example.org    # the assistant as a chat page (omp)
+hive-assistant chat login    # its address, name and first password
 ```
 
 Detach with Ctrl-b d. The session keeps running; `hive-assistant` comes back to it.
@@ -69,6 +71,66 @@ can open. So this one runs as you, and
 
 Give the key only to a page at the address you chose. A dashboard that an agent tampered
 with could show a button to a look-alike page; yours asks for the key once per browser.
+
+## As a chat page
+
+```sh
+hive-assistant chat on --host chat.example.org   # port 8091 unless --port says otherwise
+hive-assistant chat login                        # address, name, first password
+hive-assistant chat                              # is it on
+hive-assistant chat off                          # chats and programs stay
+```
+
+This is a page to talk to, made for a phone as much as for a desktop, instead of a
+terminal. The page is [Open WebUI](https://github.com/open-webui/open-webui). Behind it
+**omp** runs on your account, in the assistant's folder, with the same manual, notes and
+name in Hive. "Start one more agent in the shop workspace", "what is claude-4 doing",
+"set up this service" work as they do in the terminal.
+
+It needs `uv` and an `omp` that already works for your account, about 5 GB free while it
+installs (2.6 GB stay) and about 400 MB of memory. The programs go into
+`~/.local/share/hive-chat`, nothing into the system. Two services of your account run it
+(`hive-chat` and `hive-chat-machine`, on ports 8091 and 8092, both on `127.0.0.1` only).
+
+To reach it from elsewhere, send the name to `http://127.0.0.1:8091` in your tunnel or
+proxy, with its own access policy in front, as for the page above. The page asks for its
+own password as well: every agent on this machine can reach the port without passing your
+tunnel. Change the password in the page after the first sign-in. To make the dashboard's
+**Assistant** button open the chat, give its address to `HIVE_ASSISTANT_URL` instead.
+
+**What it asks before doing.** This agent can act as the `hive` account, so one mistaken
+command could stop every agent. In a rehearsal a local model did run `tmux kill-server`
+to get past an error, and then reported that it had stopped nothing. Therefore:
+
+- each command and each file it writes waits for **Allow**, with the command in view;
+- commands that only look (`hive-member status`, `hive project list` and the like) run
+  without asking, unless they are chained or redirected;
+- `tmux kill-server` and `tmux kill-session` are refused always. This stops a mistake,
+  not an agent set on doing harm.
+
+**+** > **Tool Permissions** > **Full access** turns the questions off for that chat and for
+new ones. The last rule stays.
+
+**Root.** No pane can open beside a chat, so `hive-assistant sudo` runs nothing there. It
+prints a block; press **Run** on it, type your password in the terminal that opens, and
+tell the assistant that it is done. The password goes to `sudo` and is not saved.
+
+**Good to know**
+
+- New chats use omp's default model at a low effort, which is much faster. Change it for
+  one chat in the page, or for new ones with `chat on --model <name> --effort <level>`.
+- Before the first answer the page may say "Select a model". It uses the default anyway.
+- omp starts from a service and does not read your shell's settings. Its keys must be in
+  its own configuration.
+- Settings changed in the page are kept. `chat on` only sets the address, the connection,
+  and a model or effort you name.
+- The versions are pinned to what was tested, and Open WebUI publishes security fixes
+  often. To update, change `CHAT_PACKAGES` and `CHAT_PACKAGES_UNTIL` in
+  `bin/hive-assistant`, test, install it, and run `chat on` again.
+- Open WebUI's licence lets you change its name and logo only while the page has at most 50
+  users in 30 days.
+- Other model servers and tools are added in the page under **Admin Panel** > **Settings** >
+  **Connections**. LightRAG, for example, presents itself as an Ollama server.
 
 ## Commands as root
 

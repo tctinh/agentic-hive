@@ -33,6 +33,17 @@ the commands, check the result, and tell them what happened in a few lines. Sect
   folder. An agent works in one workspace at a time.
 - Do not edit files under `$HIVE_ROOT` by hand to force a result, least of all a
   `state` folder. If a command refuses, its message says why: report that.
+- All agents live in one tmux server of the agents' account. Never run `tmux kill-server`
+  or `tmux kill-session` there, never signal or attach a debugger to a process you did not
+  start, and never restart a service to get past an error: one such command can end every
+  agent. Agents are stopped with `hive-member kill` only.
+- When a Hive command fails, read its message, look once (`hive-member status`), and try
+  it once more at most. Then stop and tell the Beekeeper the exact error. Do not go
+  looking for the cause in the system unless they ask.
+- When the Beekeeper refuses a command or a file, stop. Do not reach the same result
+  another way: ask what they want instead.
+- Report what you did as it was, mistakes first. If something stopped or disappeared
+  while you worked, list every command you ran that could have caused it.
 
 ## 3. Look first
 
@@ -180,6 +191,8 @@ your job as much as the Hive is, and it does not need to be listed in this manua
    refuse. You get the output and the exit status. It waits for them, so tell them first
    what it is for, and give your own command a long time limit. For several steps at once,
    write a short script in this folder, show it to them, and run that one script.
+   In the chat page no pane can open: the command runs nothing and prints a block for the
+   Beekeeper instead. End your answer with that block, as it says there.
    Never ask for the password in the conversation, never type into that pane, and never
    use another way to root: not plain `sudo`, and not Docker with the machine's own
    folders mounted or `--privileged`. (`sudo -u hive ...`, as shown in this manual, is not
@@ -213,6 +226,9 @@ hive-assistant web                             # is your own page in the browser
   runs `hive-assistant web on --host <name>`, and the dashboard's service has
   `HIVE_ASSISTANT_URL=https://<name>/`. Until then it opens a second assistant on the
   agents' account, which can run the Hive but not the machine.
+- `hive-assistant chat` says whether the chat page is on. Turning it on or off, and
+  `hive-assistant chat login`, which prints its password, are for the Beekeeper in a
+  terminal of their own.
 - `hive-assistant web key` prints the key of your page. Do not run it yourself: it would
   put the key into this conversation. Tell the Beekeeper to run it in another terminal.
 

@@ -13,9 +13,15 @@
 #                          the same session in your browser: a small server of
 #                          its own on this account, always behind a key. "key"
 #                          prints the link that unlocks a browser.
+#   hive-assistant chat [on [--host <name>] [--port <n>] [--model <name>]
+#                          [--effort <level>] | off | login]
+#                          the assistant as a chat page in your browser: Open
+#                          WebUI with omp behind it, on this account. "login"
+#                          prints the address, name and first password.
 #   hive-assistant sudo <command> [args...]
 #                          for the assistant itself: shows you the command in a
-#                          pane, where sudo asks YOU for the password
+#                          pane, where sudo asks YOU for the password. In the
+#                          chat page it prints the block for you to run instead
 #   hive-assistant status  where it runs, under which name, with which manual
 #   hive-assistant guide   print the manual the assistant works from
 #   hive-assistant stop    end the session (its folder and notes stay)
@@ -44,6 +50,7 @@ where="${HIVE_ASSISTANT_WHERE:-own}" # own: the Beekeeper's account. dashboard: 
 FOLDER="${HIVE_ASSISTANT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/hive-assistant}"
 
 [[ ! -d $FOLDER ]] || FOLDER=$(readlink -f "$FOLDER")
+CHAT="${HIVE_CHAT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/hive-chat}" # the chat page's programs, data and keys
 
 die() { printf 'hive-assistant: %s\n' "$*" >&2; exit 1; }
 say() { printf 'hive-assistant: %s\n' "$*"; }
@@ -148,6 +155,9 @@ EOF
   Every agent runs as the shared account \`$HIVE_USER\`.
 - Hive root: \`$HIVE_ROOT\` (\`\$HIVE_ROOT\` below).
 - This folder: \`$FOLDER\`. Only this account can read or write it.
+- The Beekeeper reaches you in a terminal or through a chat page in their browser,
+  often on a phone. In the chat page \`\$HIVE_ASSISTANT_CHAT\` is set, and "this terminal"
+  below means that chat.
 
 EOF
   fi
@@ -157,7 +167,7 @@ EOF
 verb=start
 case ${1:-} in
   status | guide | stop) verb=$1; shift ;;
-  web) verb=web; shift; set -- -- "$@" ;;   # its own words follow
+  web | chat) verb=$1; shift; set -- -- "$@" ;;   # their own words follow
   sudo) verb=sudo; shift; set -- -- "$@" ;;
   -h | --help | help) usage; exit 0 ;;
 esac
@@ -173,7 +183,7 @@ while (($#)); do
     *) break ;;
   esac
 done
-[[ $verb == start || $verb == web || $verb == sudo || $# -eq 0 ]] || die "$verb takes no program"
+[[ $verb == start || $verb == web || $verb == chat || $verb == sudo || $# -eq 0 ]] || die "$verb takes no program"
 [[ $where == own || $where == dashboard ]] || die "unknown place: $where"
 [[ $where != dashboard ]] || SESSION=beekeeper-assistant # beside the dashboard's beekeeper-shell sessions
 
@@ -195,6 +205,16 @@ else
   [[ $(id -un) != "$HIVE_USER" ]] ||
     die "this runs on the Beekeeper's own account, not as '$HIVE_USER', the account every agent shares. Log in as yourself, by SSH or at the machine, and run it there. From the dashboard, use its Assistant button instead: that assistant runs as '$HIVE_USER' and can do what an agent can."
 fi
+
+need_user_systemd() {
+  systemctl --user show-environment >/dev/null 2>&1 ||
+    die "cannot reach this account's own systemd (systemctl --user). Log in as yourself, by SSH or at the machine, not through su or sudo"
+}
+say_if_it_ends_at_logout() {
+  [[ $(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null) != no ]] ||
+    say "it stops when you log out, until you run once: sudo loginctl enable-linger $(id -un)"
+}
+listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; } # port
 
 # --- the assistant in your browser ------------------------------------------
 # A service of this account, not of the machine: nothing in it needs root, and
@@ -225,8 +245,7 @@ web_door() { # [on [--host <name>]... [--port <n>] | off | key]
     show | on | off) ;;
     *) die "hive-assistant web takes on, off or key, not '$action'" ;;
   esac
-  systemctl --user show-environment >/dev/null 2>&1 ||
-    die "cannot reach this account's own systemd (systemctl --user). Log in as yourself, by SSH or at the machine, not through su or sudo"
+  need_user_systemd
   if [[ $action == off ]]; then
     [[ -f $unit ]] || { say "not set up"; return; }
     systemctl --user disable --now hive-assistant-web.service >/dev/null 2>&1 || true
@@ -254,12 +273,11 @@ web_door() { # [on [--host <name>]... [--port <n>] | off | key]
     systemctl --user enable hive-assistant-web.service >/dev/null 2>&1 || die "could not enable hive-assistant-web.service"
     systemctl --user restart hive-assistant-web.service || die "it did not start: journalctl --user -u hive-assistant-web"
     for ((i = 0; i < 50; i++)); do
-      ! (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+      ! listening "$port" || break
       sleep 0.1
     done
     ((i < 50)) || die "nothing answers on port $port: journalctl --user -u hive-assistant-web"
-    [[ $(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null) != no ]] ||
-      say "it stops when you log out, until you run once: sudo loginctl enable-linger $(id -un)"
+    say_if_it_ends_at_logout
   fi
   if ! systemctl --user is-active --quiet hive-assistant-web.service; then
     say "the browser page is off (turn it on: hive-assistant web on --host <name>)"
@@ -271,10 +289,324 @@ web_door() { # [on [--host <name>]... [--port <n>] | off | key]
   say "to unlock a browser: hive-assistant web key"
 }
 
+# --- the assistant as a chat page --------------------------------------------
+# Two programs, each a service of this account for the same reasons as above:
+#   hive-chat          Open WebUI: the page, its login and the saved chats.
+#   hive-chat-machine  Open Terminal: runs omp in the assistant's folder, and
+#                      the terminals that open beside a chat.
+# Both listen on 127.0.0.1 only. Agents can reach those ports too, so the page has
+# a password and the other a key. They are in a file only this account can read,
+# never in a unit, a command line or this program's output.
+# The versions are the ones that were tested; the date does the same for every
+# package below them. Change them together, after a test.
+CHAT_PACKAGES="open-webui==0.14.3 open-terminal==0.19.4"
+CHAT_PACKAGES_UNTIL=2026-12-22T00:00:00Z
+CHAT_LOGIN=beekeeper@localhost
+CHAT_LEVELS="minimal low medium high xhigh max auto"
+CHAT_SETTINGS="host port model effort path machine_key secret password" # each is chat_<name>
+
+chat_url() { if [[ -n $chat_host ]]; then echo "https://$chat_host"; else echo "http://127.0.0.1:$chat_port"; fi; }
+chat_is_on() { systemctl --user is-active --quiet hive-chat.service && systemctl --user is-active --quiet hive-chat-machine.service; }
+
+# Reads the words after "chat". Everything that needs neither the assistant's
+# folder nor its name in Hive ends here; "on" and "run-machine" go on below.
+chat_first() { # [on [--host <name>] [--port <n>] [--model <name>] [--effort <level>] | off | login]
+  chat_action=${1:-show} chat_asked=""
+  chat_host="" chat_port=8091 chat_model="" chat_effort=low chat_path=$PATH chat_machine_key="" chat_secret="" chat_password=""
+  (($# == 0)) || shift
+  [[ ! -f $CHAT/settings ]] || . "$CHAT/settings" # what an earlier "on" chose stays until changed
+  [[ $chat_action != on ]] || while (($#)); do
+    [[ $1 == --host || $1 == --port || $1 == --model || $1 == --effort ]] ||
+      die "chat on takes --host <name>, --port <n>, --model <name> and --effort <level>, not '$1'"
+    [[ $# -ge 2 ]] || die "$1 needs a value"
+    case $1 in
+      --host) chat_host=$2 ;;
+      --port) [[ $2 =~ ^[1-9][0-9]{3,4}$ ]] && (($2 < 65535)) || die "--port needs a number from 1000 to 65534"; chat_port=$2 ;;
+      --model) chat_model=$2 chat_asked=model ;;
+      --effort) [[ " $CHAT_LEVELS " == *" $2 "* ]] || die "--effort takes one of: $CHAT_LEVELS"; chat_effort=$2 ;;
+    esac
+    shift 2
+  done
+  (($# == 0)) || die "chat $chat_action takes nothing more"
+  [[ $chat_host =~ ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)?$ ]] || die "not a host name: $chat_host (a name only, without https://)"
+  [[ $chat_model =~ ^([A-Za-z0-9][A-Za-z0-9._:/@+-]*)?$ ]] || die "not a model name: $chat_model"
+  if [[ -n ${HIVE_ASSISTANT_CHAT:-} && $chat_action =~ ^(on|off)$ ]]; then
+    die "this would cut the chat you are in. Give the Beekeeper the command to run in a terminal of their own"
+  fi
+  case $chat_action in
+    on)
+      command -v uv >/dev/null || die "uv is not installed; it installs the page's programs into your own folder (pacman -S uv)"
+      command -v omp >/dev/null || die "omp is not installed for this account; it is the agent behind the page"
+      need_user_systemd
+      return ;;
+    run-machine) [[ -f $CHAT/settings ]] || die "not set up: hive-assistant chat on"; return ;;
+    run-page) [[ -f $CHAT/settings ]] || die "not set up: hive-assistant chat on"; chat_run_page ;;
+    login)
+      [[ -z ${HIVE_ASSISTANT:-} ]] || die "this would put the password into the conversation. The Beekeeper runs it in a terminal of their own"
+      [[ -n $chat_password ]] || die "not set up: hive-assistant chat on"
+      printf 'page:            %s/\nname:            %s\nfirst password:  %s\n' "$(chat_url)" "$CHAT_LOGIN" "$chat_password" ;;
+    off)
+      need_user_systemd
+      if [[ ! -f $CHAT_UNITS/hive-chat.service ]]; then say "not set up"; exit 0; fi
+      systemctl --user disable --now hive-chat.service hive-chat-machine.service >/dev/null 2>&1 || true
+      rm -f "$CHAT_UNITS/hive-chat.service" "$CHAT_UNITS/hive-chat-machine.service"
+      systemctl --user daemon-reload
+      say "the chat page is off. Its programs, chats and password stay in $CHAT (delete that folder to remove them)" ;;
+    show)
+      need_user_systemd
+      if chat_is_on; then chat_tell; else say "the chat page is off (turn it on: hive-assistant chat on --host <name>)"; fi ;;
+    *) die "hive-assistant chat takes on, off or login, not '$chat_action'" ;;
+  esac
+  exit 0
+}
+CHAT_UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+
+chat_tell() {
+  say "the chat page is on: http://127.0.0.1:$chat_port/ on this machine"
+  if [[ -n $chat_host ]]; then say "for other devices: https://$chat_host/ (your tunnel or proxy must send that name to http://127.0.0.1:$chat_port)"
+  else say "for another name, such as one behind your tunnel: hive-assistant chat on --host <name>"; fi
+  say "your name and first password: hive-assistant chat login"
+}
+
+chat_run_page() { # what hive-chat.service runs
+  mkdir -p "$CHAT/data"
+  cd "$CHAT/data"
+  export DATA_DIR=$CHAT/data WEBUI_SECRET_KEY=$chat_secret
+  export WEBUI_ADMIN_EMAIL=$CHAT_LOGIN WEBUI_ADMIN_NAME=Beekeeper WEBUI_ADMIN_PASSWORD=$chat_password
+  WEBUI_URL=$(chat_url); export WEBUI_URL
+  export CORS_ALLOW_ORIGIN="http://127.0.0.1:$chat_port;http://localhost:$chat_port"
+  [[ -z $chat_host ]] || export CORS_ALLOW_ORIGIN="$CORS_ALLOW_ORIGIN;$WEBUI_URL" WEBUI_SESSION_COOKIE_SECURE=true
+  # omp is the only model source, nothing is downloaded, and an uploaded file is
+  # read whole instead of through a search index. The page's own settings can
+  # change all of it: it keeps them after its first start and ignores these.
+  export ENABLE_OPENAI_API=false ENABLE_OLLAMA_API=false BYPASS_EMBEDDING_AND_RETRIEVAL=true RAG_EMBEDDING_ENGINE=openai
+  export OFFLINE_MODE=true ENABLE_VERSION_UPDATE_CHECK=false ANONYMIZED_TELEMETRY=false ENABLE_COMMUNITY_SHARING=false
+  export ENABLE_TOOL_PERMISSIONS=true # commands wait for Allow (see chat_first_choices); + > Tool Permissions changes it
+  MACHINE_CONNECTIONS=$(chat_connection | jq -c '[.]'); export MACHINE_CONNECTIONS
+  DEFAULT_MODELS=$(chat_model_id); export DEFAULT_MODELS
+  export DEFAULT_MODEL_PARAMS='{"tool_approval_mode":"ask"}'
+  chat_first_visit
+  exec "$CHAT/programs/bin/open-webui" serve --host 127.0.0.1 --port "$chat_port"
+}
+chat_first_visit() { # each browser remembers its machine, and the page has no default for a new one
+  local file
+  for file in "$CHAT"/programs/lib/python3*/site-packages/open_webui/frontend/static/loader.js; do # the page's own hook for additions
+    [[ -f $file ]] || { say "no loader.js: choose \"This machine\" once in each browser"; continue; }
+    cat >"$file" <<'EOF'
+// Written by hive-assistant at every start: a browser seen for the first time starts on this machine.
+try {
+  if (!localStorage.getItem("hiveFirstVisit")) {
+    localStorage.setItem("hiveFirstVisit", "done");
+    if (!localStorage.getItem("selectedMachineId")) localStorage.setItem("selectedMachineId", "here");
+  }
+} catch {}
+EOF
+  done
+}
+chat_connection() { # how the page reaches Open Terminal
+  chat_machine_key=$chat_machine_key machine_port=$((chat_port + 1)) jq -n '{id: "here", name: "This machine", auth_type: "bearer",
+    url: "http://127.0.0.1:\(env.machine_port)", key: env.chat_machine_key, config: {access_grants: []}}'
+}
+chat_model_id() { # the page's name for omp's model (open_webui/utils/agents/session.py, model_id)
+  [[ -n $chat_model ]] || return 0
+  python3 -I - "$chat_model" <<'EOF'
+import hashlib, re, sys
+name = sys.argv[1]
+safe = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-")
+print("agent:here:acp-omp:" + (safe if safe == name else f"{safe}-{hashlib.sha256(name.encode()).hexdigest()[:8]}"))
+EOF
+}
+
+chat_run_machine() { # what hive-chat-machine.service runs, once the manual and the name are in place
+  unset TMUX TMUX_PANE
+  # What omp may do in the chat, on top of its own settings. always-ask: by itself it
+  # asks before a command and not before writing a file. The page passes the question
+  # on, or answers yes when the Beekeeper chose "Full access" there. A deny holds in
+  # both cases: these two commands end every agent at once. The allowed ones only look
+  # ("sudo" prints a block here); omp still asks when one is chained or redirected.
+  # The effort is set here and not in the page, which would fail with a model that has
+  # no such level; omp takes the nearest one.
+  cat >"$CHAT/omp.yml" <<EOF
+# Written by hive-assistant at every start.
+defaultThinkingLevel: $chat_effort
+${chat_model:+modelRoles: { default: $chat_model:$chat_effort \}}
+tools:
+  approvalMode: always-ask
+bash:
+  patterns:
+    - { match: "*tmux*kill-server*", approval: deny }
+    - { match: "*tmux*kill-session*", approval: deny }
+    - { match: "hive project list", approval: allow }
+    - { match: "hive project show *", approval: allow }
+    - { match: "hive messages pending", approval: allow }
+    - { match: "hive messages history *", approval: allow }
+    - { match: "hive messages read *", approval: allow }
+    - { match: "hive claims", approval: allow }
+    - { match: "hive-member status", approval: allow }
+    - { match: "hive-member peek *", approval: allow }
+    - { match: "hive-assistant status", approval: allow }
+    - { match: "hive-assistant sudo *", approval: allow }
+EOF
+  export PATH=$chat_path HIVE_MEMBER=$name HIVE_ASSISTANT=1 HIVE_ASSISTANT_CHAT=1 HIVE_ROOT HIVE_USER
+  export OPEN_TERMINAL_API_KEY=$chat_machine_key OPEN_TERMINAL_CORS_ALLOWED_ORIGINS="http://127.0.0.1:$chat_port"
+  export OPEN_TERMINAL_AGENTS=acp-omp OPEN_TERMINAL_ACP_AGENTS
+  OPEN_TERMINAL_ACP_AGENTS=$(command="omp --config $(printf '%q' "$CHAT/omp.yml") --mode acp" jq -nc '{omp: {name: "omp", command: env.command}}')
+  cd "$FOLDER"
+  exec "$CHAT/programs/bin/python" -m open_terminal run --host 127.0.0.1 --port $((chat_port + 1)) --cwd "$FOLDER"
+}
+
+chat_install() {
+  local want="$CHAT_PACKAGES until $CHAT_PACKAGES_UNTIL" free
+  [[ $(cat "$CHAT/programs/.installed" 2>/dev/null) != "$want" ]] || return 0
+  free=$(df -Pk "$CHAT" | awk 'NR == 2 {print $4}')
+  ((free > 5000000)) || die "the page's programs need about 5 GB free while they install; $CHAT has $((free / 1000000)) GB"
+  say "installing Open WebUI and Open Terminal into $CHAT/programs (about 2.6 GB, a few minutes the first time)"
+  rm -rf "$CHAT/programs"
+  # shellcheck disable=SC2086
+  uv venv -q --no-config --python 3.12 "$CHAT/programs" &&
+    uv pip install -q --no-config --python "$CHAT/programs/bin/python" --torch-backend cpu \
+      --exclude-newer "$CHAT_PACKAGES_UNTIL" $CHAT_PACKAGES || die "the programs could not be installed (see above)"
+  printf '%s\n' "$want" >"$CHAT/programs/.installed"
+}
+
+# After its first start the page reads its settings from its database. Put there
+# what "on" decides: the address, the connection, and a model when one is named.
+chat_settle() {
+  [[ -f $CHAT/data/webui.db ]] || return 0
+  url=$(chat_url) connection=$(chat_connection) model=""
+  [[ -z $chat_asked ]] || model=$(chat_model_id)
+  url=$url connection=$connection model=$model python3 -I - "$CHAT/data/webui.db" <<'EOF'
+import json, os, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], timeout=20)
+def get(key, default):
+    row = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
+    return (json.loads(row[0]) if row and row[0] else None) or default
+def put(key, value):
+    db.execute("INSERT INTO config (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE"
+               " SET value = excluded.value, updated_at = excluded.updated_at", (key, json.dumps(value), int(time.time())))
+with db:
+    put("webui.url", os.environ["url"])
+    ours, all_of_them = json.loads(os.environ["connection"]), get("machines.connections", [])
+    for one in all_of_them:
+        if one.get("id") == ours["id"]:
+            one.update(url=ours["url"], key=ours["key"])
+            break
+    else:
+        all_of_them.append(ours)
+    put("machines.connections", all_of_them)
+    if os.environ["model"]:
+        put("ui.default_models", os.environ["model"])
+EOF
+}
+
+# The Beekeeper's own choices in the page, set where there is none yet. The model:
+# the site's default is not applied to an agent's model, the person's own is. And
+# "ask": this agent can act as every agent's account, so a mistaken command could
+# stop them all. Each one waits for Allow until the Beekeeper decides otherwise.
+chat_first_choices() {
+  local model
+  model=$(chat_model_id)
+  model=$model asked=$chat_asked python3 -I - "$CHAT/data/webui.db" "$CHAT_LOGIN" <<'EOF'
+import json, os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=20)
+with db:
+    row = db.execute('SELECT id, settings FROM "user" WHERE email = ?', (sys.argv[2],)).fetchone()
+    settings = (json.loads(row[1]) if row and row[1] else None) or {}
+    ui = settings.get("ui") or {}
+    params = ui.get("params") or {}
+    if os.environ["model"] and (os.environ["asked"] or not any(ui.get("models") or [])):
+        ui["models"] = [os.environ["model"]]
+    params.setdefault("tool_approval_mode", "ask")
+    ui.setdefault("expandDetails", True)  # the command itself is in view when the page asks
+    if row:
+        settings["ui"] = {**ui, "params": params}
+        db.execute('UPDATE "user" SET settings = ? WHERE id = ?', (json.dumps(settings), row[0]))
+EOF
+}
+
+chat_ports_free() {
+  local i
+  for i in "$chat_port" $((chat_port + 1)); do
+    ! listening "$i" || die "port $i is already used by another program; choose another with --port (the page also takes the port after it)"
+  done
+}
+
+chat_unit() { # name, description, action, KillMode, extra [Unit] lines...
+  local file="$CHAT_UNITS/$1.service"
+  {
+    printf '%s\n' "# Written by: hive-assistant chat on" "[Unit]" "Description=$2" "${@:5}" "" "[Service]" \
+      "Environment=HIVE_ROOT=$HIVE_ROOT" "Environment=HIVE_USER=$HIVE_USER"
+    [[ -z ${HIVE_SHARE:-} ]] || printf 'Environment=HIVE_SHARE=%s\n' "$HIVE_SHARE"
+    [[ -z ${HIVE_ASSISTANT_HOME:-} ]] || printf 'Environment=HIVE_ASSISTANT_HOME=%s\n' "$FOLDER"
+    [[ -z ${HIVE_CHAT_HOME:-} ]] || printf 'Environment=HIVE_CHAT_HOME=%s\n' "$CHAT"
+    printf '%s\n' "ExecStart=$BIN/hive-assistant chat $3" "Restart=on-failure" "RestartSec=5" "KillMode=$4" \
+      "" "[Install]" "WantedBy=default.target"
+  } >"$file.new"
+  mv -f "$file.new" "$file"
+}
+
+chat_on() {
+  local root i models
+  (umask 077; mkdir -p "$CHAT") || die "cannot create $CHAT"
+  CHAT=$(readlink -f "$CHAT") root=$(readlink -f "$HIVE_ROOT")
+  [[ $CHAT != "$root" && $CHAT != "$root"/* ]] || die "the page's folder must be outside $HIVE_ROOT, where every agent can write: $CHAT"
+  [[ -O $CHAT ]] || die "$CHAT belongs to another account"
+  chmod 700 "$CHAT" || die "cannot close $CHAT to other accounts"
+  chat_is_on || chat_ports_free # said before the long install, not after it
+  chat_install
+  systemctl --user stop hive-chat.service hive-chat-machine.service >/dev/null 2>&1 || true
+  chat_ports_free
+  if [[ -z $chat_model ]]; then # omp's own default, without the level it may carry
+    chat_model=$(omp config get modelRoles --json 2>/dev/null | jq -r '.value.default // empty' 2>/dev/null) || chat_model=""
+    [[ ! ${chat_model##*:} =~ ^(off|${CHAT_LEVELS// /|})$ ]] || chat_model=${chat_model%:*}
+    [[ $chat_model =~ ^([A-Za-z0-9][A-Za-z0-9._:/@+-]*)?$ ]] || chat_model=""
+  fi
+  chat_path=$PATH # a service does not read your shell's settings, and omp may be in a folder they add
+  for i in machine_key secret password; do
+    i=chat_$i
+    [[ -n ${!i} ]] || printf -v "$i" '%s' "$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(24))')"
+  done
+  (
+    umask 077
+    for i in $CHAT_SETTINGS; do v=chat_$i; printf '%s=%q\n' "$v" "${!v}"; done >"$CHAT/settings.new"
+    chmod 600 "$CHAT/settings.new" && mv -f "$CHAT/settings.new" "$CHAT/settings"
+  ) || die "cannot write $CHAT/settings"
+  chat_settle || die "could not update the page's settings"
+  mkdir -p "$CHAT_UNITS"
+  # KillMode=process: an agent launched from the chat may have started Hive's tmux server.
+  chat_unit hive-chat-machine "Hive chat: omp and the terminals beside it, on this account" run-machine process
+  chat_unit hive-chat "Hive chat page (Open WebUI), on this account" run-page mixed "Wants=hive-chat-machine.service" "After=hive-chat-machine.service"
+  systemctl --user daemon-reload
+  systemctl --user enable hive-chat-machine.service hive-chat.service >/dev/null 2>&1 || die "could not enable the services"
+  systemctl --user restart hive-chat-machine.service hive-chat.service || die "they did not start: journalctl --user -u hive-chat -u hive-chat-machine"
+  say "starting (the first time takes up to a minute)"
+  for ((i = 0; i < 180; i++)); do
+    if listening $((chat_port + 1)) && curl -fs -m 5 -o /dev/null "http://127.0.0.1:$chat_port/health"; then break; fi
+    sleep 1
+  done
+  ((i < 180)) || die "the page does not answer: journalctl --user -u hive-chat -u hive-chat-machine"
+  chat_first_choices || say "could not set the model for new chats, nor that commands wait for Allow; choose both in the page"
+  chat_tell
+  # The key goes in through stdin: a command line is visible to every account.
+  models=$(printf 'header = "Authorization: Bearer %s"\n' "$chat_machine_key" |
+    curl -fs -m 120 -K - "http://127.0.0.1:$((chat_port + 1))/agents" | jq -r '.agents[]? | select(.id == "acp-omp") | .models[]?.id' 2>/dev/null) || models=""
+  if [[ -z $models ]]; then
+    say "but omp offers no model there. Check that omp works for this account, and that its keys are in omp's own settings and not only in your shell's"
+  elif [[ -z $chat_model ]]; then say "omp has no default model: choose one in the page, or with: hive-assistant chat on --model <name>"
+  elif ! grep -qxF -- "$chat_model" <<<"$models"; then
+    say "but omp does not offer the model $chat_model there. It offers:"; sed 's/^/  /' <<<"$models"
+  else say "new chats use $chat_model at effort $chat_effort (change it in the page, or with --model and --effort)"; fi
+  say_if_it_ends_at_logout
+}
+
 if [[ $verb == web ]]; then
   [[ $where == own ]] || die "web is for the assistant on your own account"
   web_door "$@"
   exit 0
+fi
+if [[ $verb == chat ]]; then
+  [[ $where == own ]] || die "chat is for the assistant on your own account"
+  chat_first "$@"
 fi
 
 command -v tmux >/dev/null || die "tmux is not installed; the assistant lives in a tmux session"
@@ -284,6 +616,21 @@ session_name() { tmux show-environment -t "=$SESSION" HIVE_MEMBER 2>/dev/null | 
 # --- one command as root, allowed by the Beekeeper ---------------------------
 if [[ $verb == sudo ]]; then
   (($#)) || die "say which command: hive-assistant sudo <command> [args...]"
+  if [[ $where == own && -n ${HIVE_ASSISTANT_CHAT:-} && -z ${TMUX:-} ]]; then # no pane beside a chat
+    printf -v line '%q ' "$@"
+    cat <<EOF
+Nothing has run yet. In the chat page the Beekeeper runs it. End your answer now with one
+line that says what the command changes and why, then this block exactly as it is:
+
+\`\`\`sh
+sudo -k -- ${line% }
+\`\`\`
+
+and then: press Run on the block, type your password in the terminal that opens, and tell
+me when it is done. When they say so, check the result with a command that needs no root.
+EOF
+    exit 3
+  fi
   [[ $where == own && -n ${HIVE_ASSISTANT:-} && -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] ||
     die "this works inside the assistant's own session, where the Beekeeper can see the question"
   out=$(umask 077; mktemp -d "$FOLDER/.root.XXXXXX")
@@ -382,6 +729,11 @@ if [[ ! -f $nest/state/assistant.json ]]; then
       >"$nest/state/assistant.json"
   ) || die "could not register '$name' in $HIVE_ROOT"
   say "'$name' is now your assistant's name in Hive"
+fi
+
+if [[ $verb == chat ]]; then
+  case $chat_action in run-machine) chat_run_machine ;; on) chat_on ;; esac
+  exit 0
 fi
 
 # --- the session -------------------------------------------------------------

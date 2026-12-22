@@ -377,7 +377,8 @@ Hive assistant, with its operating manual loaded. Start `claude`, `omp` or
 another program there and ask it to add, move or stop agents. Set up its own
 page (`hive-assistant web on`) and the button opens the assistant on your own
 account, which can also work on the machine and asks you for the password when
-a command needs root. Without that page it runs on the agents' account, with no
+a command needs root. `hive-assistant chat on` gives the same helper as a chat
+page for phone and desktop, with omp behind it. Without that page it runs on the agents' account, with no
 more access than an agent. See [docs/assistant.md](docs/assistant.md).
 
 ![Browser terminal showing a durable note in a temporary demo habitat](docs/dashboard-terminal.png)
@@ -547,6 +548,7 @@ group membership. Rebuild after pulling updates to install newer code.
 | `hive-launch --no-attach --project game nova claude` | Start a new member in a workspace: its folder, channel and dev logs. |
 | `hive-member peek nova` | Print the last lines of a member's screen without attaching. |
 | `hive-assistant claude` | Open your own helper: an agent program on your account that knows these commands. See [docs/assistant.md](docs/assistant.md). |
+| `hive-assistant chat on` | The same helper as a chat page in your browser, with omp behind it. |
 
 Members use `hive say` to post to the Room and `hive claim file1 file2 ...`
 to mark several resources in one call; `hive release` accepts the same list.

@@ -56,6 +56,13 @@ exactly that name or address: reinstall with `--allow-host`, or set
 `Environment=HIVE_WEB_HOSTS=hive.example.ts.net,100.64.0.7` with
 `sudo systemctl edit hive-web` and restart the service.
 
+**Behind a tunnel or reverse proxy** (`cloudflared`, `tailscale serve`, nginx):
+the proxy connects from the loopback address but passes on the name the browser
+used, so that public name must be allowed like any other
+(`--allow-host hive.example.org`). Reading needs no token (see below), so a name
+the internet can reach also needs the proxy's own access control in front of it
+(Cloudflare Access, tailnet ACLs, HTTP auth).
+
 **Token.** Terminals (`/ws/*`) and every change (every POST) also need a
 secret. `hive-web` creates it on first start in `<hive-root>/state/web-token`,
 mode 0600, owned by the hive user (`--token-file` or `HIVE_WEB_TOKEN_FILE`

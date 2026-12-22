@@ -147,6 +147,29 @@ class Access(unittest.TestCase):
             with self.assertRaises(ValueError):
                 web.configured_host(bad)
 
+    def test_named_https_tunnel_in_front_works_once_its_name_is_allowed(self):
+        # A tunnel or reverse proxy (cloudflared, tailscale serve) connects from
+        # loopback but forwards the browser's own Host: the public name, no
+        # port, and the page's Origin is https.
+        name, origin = "hive.example.org", {"Origin": "https://hive.example.org"}
+        terminal = {**origin, "Sec-WebSocket-Protocol": self.subprotocol(self.token)}
+        self.assertEqual(self.call("GET", "/healthz", name)[0], 403)
+        self.assertEqual(self.call("POST", "/api/auth", name, self.token, headers=origin)[0], 403)
+        self.assertEqual(self.upgrade(host=name, headers=terminal)[0], 403)
+        with patch.object(web, "ALLOWED_HOSTS", {*web.LOOPBACK_HOSTS, web.configured_host(name)}):
+            self.assertEqual(self.call("GET", "/healthz", name)[0], 200)
+            self.assertEqual(self.call("GET", "/api/state", name)[0], 200)
+            self.assertEqual(self.call("POST", "/api/auth", name, headers=origin)[0], 401)
+            self.assertEqual(self.call("POST", "/api/auth", name, self.token, headers=origin)[0], 200)
+            status, headers = self.upgrade(host=name, headers=terminal)
+            self.assertEqual((status, headers["Sec-WebSocket-Protocol"]), (101, "hive-terminal"))
+            self.assertEqual(self.bridges(1), 1)
+            # Another site's page is refused even with the token and the allowed name.
+            foreign = {"Origin": "https://elsewhere.example.org"}
+            self.assertEqual(self.call("POST", "/api/auth", name, self.token, headers=foreign)[0], 403)
+            self.assertEqual(self.upgrade(host=name, headers={**foreign, "Authorization": f"Bearer {self.token}"})[0], 403)
+        self.assertEqual(self.bridges(1), 1)
+
     # ----------------------------------------------------------------- token
     def test_every_post_needs_the_token(self):
         for path in POSTS:

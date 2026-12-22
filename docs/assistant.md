@@ -98,18 +98,20 @@ own password as well: every agent on this machine can reach the port without pas
 tunnel. Change the password in the page after the first sign-in. To make the dashboard's
 **Assistant** button open the chat, give its address to `HIVE_ASSISTANT_URL` instead.
 
-**What it asks before doing.** This agent can act as the `hive` account, so one mistaken
-command could stop every agent. In a rehearsal a local model did run `tmux kill-server`
-to get past an error, and then reported that it had stopped nothing. Therefore:
+**It does not ask before it acts.** omp runs its commands and writes its files without
+waiting for **Allow** (`approvalMode: yolo`). The Beekeeper chose this on 22 December 2026:
+a small local model that stops at every command gets little done. What to know about it:
 
-- each command and each file it writes waits for **Allow**, with the command in view;
-- commands that only look (`hive-member status`, `hive project list` and the like) run
-  without asking, unless they are chained or redirected;
-- `tmux kill-server` and `tmux kill-session` are refused always. This stops a mistake,
-  not an agent set on doing harm.
-
-**+** > **Tool Permissions** > **Full access** turns the questions off for that chat and for
-new ones. The last rule stays.
+- this agent works as you and can act as the `hive` account, so one mistaken command can
+  stop every agent. In a rehearsal a local model did run `tmux kill-server` to get past an
+  error, and then reported that it had stopped nothing;
+- a command that contains `tmux` and `kill-server` or `kill-session` is still refused,
+  always. The rule compares text. It stops that mistake, not a shortened or indirect form
+  of the same command, and not an agent set on doing harm;
+- **+** > **Tool Permissions** in the page does not bring the questions back: omp no longer
+  asks the page. To have them again, set `approvalMode: always-ask` in `chat_run_machine`
+  in `bin/hive-assistant`, install it, and run `chat on`;
+- root still needs your password, as below.
 
 **Root.** No pane can open beside a chat, so `hive-assistant sudo` runs nothing there. It
 prints a block; press **Run** on it, type your password in the terminal that opens, and
@@ -117,8 +119,13 @@ tell the assistant that it is done. The password goes to `sudo` and is not saved
 
 **Good to know**
 
-- New chats use omp's default model at a low effort, which is much faster. Change it for
-  one chat in the page, or for new ones with `chat on --model <name> --effort <level>`.
+- New chats use omp's default model at medium effort. If the model has no such level, omp
+  takes the nearest one: `qwen4-35b` has low, high and xhigh, and medium gives **low**.
+  Change it for one chat in the page, or for new ones with
+  `chat on --model <name> --effort <level>`.
+- `chat on` saves the effort and a later one keeps it. A changed default in the program does
+  not reach a page that is already set up; name the level once. A chat that is already open
+  keeps the level it started with.
 - Before the first answer the page may say "Select a model". It uses the default anyway.
 - omp starts from a service and does not read your shell's settings. Its keys must be in
   its own configuration.
@@ -203,7 +210,7 @@ Beekeeper, who can act as `hive` and, with a password, as root. Four rules follo
 Rules 1 to 3 are enforced by code and tested in `test/assistant.py`. Rule 4 is an
 instruction to a language model and can fail: a model can still be talked into
 something by text it reads. Keep the assistant's program in a mode that asks before it
-runs commands unless you accept that risk.
+runs commands unless you accept that risk. The chat page runs without asking (see above).
 
 The mark `state/assistant.json` lives in the shared tree, where any agent can write. An
 agent that removed it could make Hive try to start an agent under the assistant's name.

@@ -312,7 +312,7 @@ chat_is_on() { systemctl --user is-active --quiet hive-chat.service && systemctl
 # folder nor its name in Hive ends here; "on" and "run-machine" go on below.
 chat_first() { # [on [--host <name>] [--port <n>] [--model <name>] [--effort <level>] | off | login]
   chat_action=${1:-show} chat_asked=""
-  chat_host="" chat_port=8091 chat_model="" chat_effort=low chat_path=$PATH chat_machine_key="" chat_secret="" chat_password=""
+  chat_host="" chat_port=8091 chat_model="" chat_effort=medium chat_path=$PATH chat_machine_key="" chat_secret="" chat_password=""
   (($# == 0)) || shift
   [[ ! -f $CHAT/settings ]] || . "$CHAT/settings" # what an earlier "on" chose stays until changed
   [[ $chat_action != on ]] || while (($#)); do
@@ -381,7 +381,7 @@ chat_run_page() { # what hive-chat.service runs
   # change all of it: it keeps them after its first start and ignores these.
   export ENABLE_OPENAI_API=false ENABLE_OLLAMA_API=false BYPASS_EMBEDDING_AND_RETRIEVAL=true RAG_EMBEDDING_ENGINE=openai
   export OFFLINE_MODE=true ENABLE_VERSION_UPDATE_CHECK=false ANONYMIZED_TELEMETRY=false ENABLE_COMMUNITY_SHARING=false
-  export ENABLE_TOOL_PERMISSIONS=true # commands wait for Allow (see chat_first_choices); + > Tool Permissions changes it
+  export ENABLE_TOOL_PERMISSIONS=true # for the page's own tools (+ > Tool Permissions); omp does not ask, see chat_run_machine
   MACHINE_CONNECTIONS=$(chat_connection | jq -c '[.]'); export MACHINE_CONNECTIONS
   DEFAULT_MODELS=$(chat_model_id); export DEFAULT_MODELS
   export DEFAULT_MODEL_PARAMS='{"tool_approval_mode":"ask"}'
@@ -419,11 +419,10 @@ EOF
 
 chat_run_machine() { # what hive-chat-machine.service runs, once the manual and the name are in place
   unset TMUX TMUX_PANE
-  # What omp may do in the chat, on top of its own settings. always-ask: by itself it
-  # asks before a command and not before writing a file. The page passes the question
-  # on, or answers yes when the Beekeeper chose "Full access" there. A deny holds in
-  # both cases: these two commands end every agent at once. The allowed ones only look
-  # ("sudo" prints a block here); omp still asks when one is chained or redirected.
+  # What omp may do in the chat, on top of its own settings. Full access: tool calls run
+  # without an approval prompt (the Beekeeper chose this; containment, if wanted, comes
+  # from a sandbox around the agent, not from per-command prompts). The tmux-kill denies
+  # still hold even under full access: those two commands end every agent at once.
   # The effort is set here and not in the page, which would fail with a model that has
   # no such level; omp takes the nearest one.
   cat >"$CHAT/omp.yml" <<EOF
@@ -431,7 +430,7 @@ chat_run_machine() { # what hive-chat-machine.service runs, once the manual and 
 defaultThinkingLevel: $chat_effort
 ${chat_model:+modelRoles: { default: $chat_model:$chat_effort \}}
 tools:
-  approvalMode: always-ask
+  approvalMode: yolo
 bash:
   patterns:
     - { match: "*tmux*kill-server*", approval: deny }
@@ -501,8 +500,8 @@ EOF
 
 # The Beekeeper's own choices in the page, set where there is none yet. The model:
 # the site's default is not applied to an agent's model, the person's own is. And
-# "ask": this agent can act as every agent's account, so a mistaken command could
-# stop them all. Each one waits for Allow until the Beekeeper decides otherwise.
+# "ask", which holds for tools the page itself gives a model. omp never asks the page
+# while its approvalMode is yolo (see chat_run_machine), whatever is chosen there.
 chat_first_choices() {
   local model
   model=$(chat_model_id)
@@ -585,7 +584,7 @@ chat_on() {
     sleep 1
   done
   ((i < 180)) || die "the page does not answer: journalctl --user -u hive-chat -u hive-chat-machine"
-  chat_first_choices || say "could not set the model for new chats, nor that commands wait for Allow; choose both in the page"
+  chat_first_choices || say "could not set the model for new chats; choose it in the page"
   chat_tell
   # The key goes in through stdin: a command line is visible to every account.
   models=$(printf 'header = "Authorization: Bearer %s"\n' "$chat_machine_key" |
@@ -595,7 +594,7 @@ chat_on() {
   elif [[ -z $chat_model ]]; then say "omp has no default model: choose one in the page, or with: hive-assistant chat on --model <name>"
   elif ! grep -qxF -- "$chat_model" <<<"$models"; then
     say "but omp does not offer the model $chat_model there. It offers:"; sed 's/^/  /' <<<"$models"
-  else say "new chats use $chat_model at effort $chat_effort (change it in the page, or with --model and --effort)"; fi
+  else say "new chats use $chat_model at effort $chat_effort, or the nearest one it has (change it in the page, or with --model and --effort)"; fi
   say_if_it_ends_at_logout
 }
 

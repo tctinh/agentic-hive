@@ -102,7 +102,14 @@ if [[ ${1:-} == --run ]]; then
       ;;
     codex)
       install_codex_hooks
-      codex --approve-for-me --add-dir "$HIVE_ROOT" -c "developer_instructions=$(jq -Rs . <"$SHARE/member-instruction.md")" "$@" || true
+      # Codex 0.179 refuses --add-dir when it resumes a conversation and exits. Without
+      # it the member could not write to the Hive, so a resume names the folder as a
+      # setting, which gives the same access.
+      access=(--add-dir "$HIVE_ROOT")
+      for arg; do
+        [[ $arg != resume ]] || access=(-c "sandbox_workspace_write.writable_roots=$(jq -nc --arg r "$HIVE_ROOT" '[$r]')")
+      done
+      codex --approve-for-me "${access[@]}" -c "developer_instructions=$(jq -Rs . <"$SHARE/member-instruction.md")" "$@" || true
       ;;
     opencode)
       install_opencode_plugin

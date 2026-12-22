@@ -225,3 +225,22 @@ receipt/proof or exact native-history proof. It does not mutate that evidence
 or submit input itself; busy members and unproven legacy attempts stay queued.
 An integrated fixture verifies that quoted developer text cannot release this
 latch, then that the real old user turn permits exactly one new paste/Enter.
+
+## 2026-12-22 — a stopped Codex member cannot be woken
+
+Observed: `astra63` was woken at 13:34 and Codex exited at once with `Error: Cannot
+confirm --add-dir in the current workspace before resuming.` The pane fell back to a
+shell, `hive-member status` said dead, and six messages waited. The test suite passed: its
+stand-in Codex accepts any option.
+
+Cause: `hive-launch` gave `--add-dir $HIVE_ROOT` on every start. Codex 0.179.0 (installed
+18 December) checks that folder against the saved conversation before resuming one, and
+ended every resume we tried, with or without `--approve-for-me`.
+
+Change: a resume names the folder as `sandbox_workspace_write.writable_roots` instead. A new
+conversation still uses `--add-dir`. Only leaving the option out is not enough: the member
+then starts without write access to the Hive.
+
+Evidence: real Codex 0.179.0 with its own home and no model behind it. The old launcher
+reproduces the error; the new one resumes, and the turn it records has the same sandbox as
+a new conversation. `test/session.sh` checks the options. No live member was woken.

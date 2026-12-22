@@ -368,7 +368,7 @@ done
         done = self.assistant("chat", "on", "--host", "chat.example.org", "--port", str(port))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("https://chat.example.org/", done.stdout)
-        self.assertIn("new chats use maker/first-1 at effort low", done.stdout)
+        self.assertIn("new chats use maker/first-1 at effort medium", done.stdout)
         self.assertRegex((self.tmp / "log.uv").read_text(), r"--exclude-newer 20\S+Z open-webui==\S+ open-terminal==\S+")
         page, machine = (json.loads((self.home / f"{name}.json").read_text()) for name in ("page", "machine"))
         # Its secrets are in one file of this account: not shown, not in a unit, not on a command line.
@@ -394,12 +394,14 @@ done
         self.assertIn("In the chat page", (self.folder / "AGENTS.md").read_text())
         self.assertTrue((self.root / "members/assistant/state/assistant.json").is_file())
         self.assertEqual([machine["env"].get(k) for k in ("HIVE_MEMBER", "HIVE_ASSISTANT", "HIVE_ASSISTANT_CHAT", "TMUX")], ["assistant", "1", "1", None])
-        # Every command waits for Allow, in view; the two that would end all agents never run.
+        # Commands run without asking (the Beekeeper's choice); the two that would end all agents never run.
         command = json.loads(machine["env"]["OPEN_TERMINAL_ACP_AGENTS"])["omp"]["command"]
         self.assertEqual(command, f"omp --config {self.chat}/omp.yml --mode acp")
         rules = (self.chat / "omp.yml").read_text()
-        self.assertIn("approvalMode: always-ask", rules)
-        self.assertRegex(rules, r'kill-server\*", approval: deny')
+        self.assertRegex(rules, r"(?m)^tools:\n  approvalMode: yolo$")
+        self.assertRegex(rules, r"(?m)^defaultThinkingLevel: medium$")
+        for denied in ("kill-server", "kill-session"):
+            self.assertRegex(rules, denied + r'\*", approval: deny')
         self.assertNotRegex(rules, r'match: "\*[^}]*allow')
         settings = self.page('SELECT settings FROM "user"')["ui"]
         self.assertEqual(settings["params"]["tool_approval_mode"], "ask")

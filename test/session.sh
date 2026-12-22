@@ -245,6 +245,13 @@ HIVE_SHARE="$tmp/share" "$repo/bin/hive-launch" --run claude 'first task' </dev/
 HIVE_SHARE="$repo/share" "$repo/bin/hive-launch" --run codex 'first task' </dev/null >/dev/null
 rg -q '^claude --permission-mode auto .*first task$' "$HIVE_TEST_LOG"
 rg -q '^codex --approve-for-me --add-dir '"$HIVE_ROOT"' .*first task$' "$HIVE_TEST_LOG"
+# Codex exits when a resume is given --add-dir; the same access comes as a setting.
+: >"$HIVE_TEST_LOG.resume"
+HIVE_TEST_LOG="$HIVE_TEST_LOG.resume" HIVE_SHARE="$repo/share" "$repo/bin/hive-launch" --run codex resume saved-id --cd /work </dev/null >/dev/null
+rg -qF 'codex --approve-for-me -c sandbox_workspace_write.writable_roots=["'"$HIVE_ROOT"'"] ' "$HIVE_TEST_LOG.resume"
+rg -q 'resume saved-id --cd /work$' "$HIVE_TEST_LOG.resume"
+if rg -q -- '--add-dir' "$HIVE_TEST_LOG.resume"; then echo 'a Codex resume was given --add-dir' >&2; exit 1; fi
+printf 'a resumed Codex keeps its access to the Hive\n'
 rg -qx 'code-mode 1' "$HIVE_TEST_LOG"
 : >"$HIVE_TEST_LOG"
 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 HIVE_SHARE="$tmp/share" "$repo/bin/hive-launch" --run claude 'again' </dev/null >/dev/null

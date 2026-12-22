@@ -242,6 +242,8 @@
   .dashboard-grid > section { min-width: 0; margin-bottom: 0; }
   @media (max-width: 900px) { .dashboard-grid, .dashboard-grid.activity { grid-template-columns: minmax(0, 1fr); } }
   .member-tabs { margin-top: 4px; }
+  .m .assistant-note { margin: 8px 0; font-size: 13px; line-height: 1.45; color: var(--muted, inherit); overflow-wrap: anywhere; }
+  .m .assistant-note code { font-family: var(--mono); font-weight: 600; white-space: nowrap; }
   .action-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .action-row button { font: inherit; font-size: 12px; cursor: pointer; padding: 5px 9px;
     background: var(--chip); border: 1px solid var(--line); color: var(--ink); border-radius: 6px; }
@@ -979,6 +981,13 @@ function renderMembers(everyone) {
     const unavailable = m.running === null;
     const live = m.running === undefined ? (m.state === "working" || m.state === "idle") : m.running;
     const last = m.last_room;
+    // The Beekeeper's own helper has a name here but no session Hive runs:
+    // nothing to wake, restart or open from the dashboard.
+    if (m.assistant) return `<div class="m assistant" data-member-card="${esc(m.member)}">
+      <div class="top"><span class="name">${esc(m.name || m.member)}</span><span class="badge">assistant</span></div>
+      <p class="assistant-note">Your own helper, not an agent session. It runs in a terminal on your account: <code>hive-assistant</code>. Hive never starts it or types into it.</p>
+      <div class="last-room"><b>Last Room message</b> · ${last ? ago(last.ts) : "none yet"}<br>${last ? esc(last.body.slice(0, 220)) : "No message from the assistant in the Room tail."}</div>
+    </div>`;
     return `<div class="m ${esc(m.state)}" data-member-card="${esc(m.member)}">
       <div class="top"><span class="name" title="Session ${esc(m.member)}">${esc(m.name || m.member)}</span><span class="badge">${esc(live && m.state === "unknown" ? "running · activity unknown" : m.state)}</span></div>
       ${m.team ? `<button type="button" class="team-tag" data-team="${esc(m.team)}">@${esc(m.team)}</button>` : ''}
@@ -1381,7 +1390,7 @@ function renderWorkspaceMove(everyone) {
   box.hidden = !currentWorkspace;
   if (!currentWorkspace) return;
   const pick = $("workspace-move-member"), keep = pick.value;
-  pick.innerHTML = everyone.map(m => `<option value="${esc(m.member)}">${esc(m.name || m.member)}${m.project ? ` · ${esc(m.project)}` : " · unassigned"}</option>`).join("");
+  pick.innerHTML = everyone.filter(m => !m.assistant).map(m => `<option value="${esc(m.member)}">${esc(m.name || m.member)}${m.project ? ` · ${esc(m.project)}` : " · unassigned"}</option>`).join("");
   if (keep) pick.value = keep;
 }
 async function chooseWorkspace(name) {
@@ -1522,7 +1531,8 @@ function updateRecipients() {
   else if (names.has("all")) {
     // In a project's channel "@all" is that project's agents; in the whole-Hive chat, everyone.
     const project = channelProject(replyTo?.channel || postChannel());
-    const count = (dashboardData?.members || []).filter(m => !project || m.project === project).length;
+    // The Beekeeper's own assistant is not one of the agents "all" reaches.
+    const count = (dashboardData?.members || []).filter(m => !m.assistant && (!project || m.project === project)).length;
     preview.innerHTML = !project ? `Sending a prompt to <b>@all</b> · every agent in the Hive (${count})`
       : count ? `Sending a prompt to <b>@all</b> · the ${count} agent${count === 1 ? "" : "s"} of ${esc(project)}`
       : `No agents work in ${esc(project)} yet · Room only`;

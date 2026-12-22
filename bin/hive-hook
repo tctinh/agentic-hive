@@ -25,6 +25,11 @@ SHARE="${HIVE_SHARE:-$(dirname "$(readlink -f "$0")")/../share/agentic-hive}"
 
 [[ -n $m && -f $HIVE_ROOT/.room-generation ]] || exit 0
 [[ $m =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || exit 0
+# The Beekeeper's assistant (hive-assistant) has a Hive name but is not an
+# agent session. It runs on the Beekeeper's own account with more access than
+# any member, so Room text is never fed to it: it reads the Room when asked.
+# The mark is in its own environment, which no member can change.
+[[ -z ${HIVE_ASSISTANT:-} ]] || exit 0
 
 input=$(cat 2>/dev/null || true)
 field() { jq -r "$1 // empty" <<<"$input" 2>/dev/null || true; }

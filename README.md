@@ -530,6 +530,9 @@ group membership. Rebuild after pulling updates to install newer code.
 | `hive-member delete nova` | Remove a stopped member's session, private nest, telemetry, and claims. Use `--force` for a running member. |
 | `hive observe` | Read a concise snapshot of the Room and shared state. |
 | `hive-dash` | Open the terminal dashboard. |
+| `hive-launch --no-attach --project game nova claude` | Start a new member in a workspace: its folder, channel and dev logs. |
+| `hive-member peek nova` | Print the last lines of a member's screen without attaching. |
+| `hive-assistant claude` | Open your own helper: an agent program on your account that knows these commands. See [docs/assistant.md](docs/assistant.md). |
 
 Members use `hive say` to post to the Room and `hive claim file1 file2 ...`
 to mark several resources in one call; `hive release` accepts the same list.
@@ -605,6 +608,7 @@ Code Mode session resumes only with it on. Set
 | [bin/hive](bin/hive) | Room, claims, observation, and knowledge CLI. |
 | [bin/hive-member](bin/hive-member) | Member lifecycle and prompt delivery. |
 | [bin/hive-launch](bin/hive-launch) | Persistent `tmux` sessions. |
+| [bin/hive-assistant](bin/hive-assistant) | The Beekeeper's own helper session and its manual ([share/assistant-instruction.md](share/assistant-instruction.md)). |
 | [bin/hive-hook](bin/hive-hook) | Claude Code, Codex, OpenCode, omp and Antigravity event adapters. |
 | [share/opencode](share/opencode) | OpenCode server plugin. |
 | [share/omp](share/omp) | omp (`oh-my-pi`) extension. |

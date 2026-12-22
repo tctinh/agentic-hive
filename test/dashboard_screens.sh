@@ -26,7 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT
 "${iso[@]}" "$repo/bin/hive" init >"$E/init.log" 2>&1 || { cat "$E/init.log"; echo "FAIL: hive init"; exit 1; }
-# Two projects, a member with no project, and a message in each conversation.
+# Two projects, a member with no project, the Beekeeper's assistant, and a message in each conversation.
 "${iso[@]}" python3 - "$repo" "$E/hive" >"$E/seed.log" 2>&1 <<'PY' || { cat "$E/seed.log"; echo "FAIL: seeding"; exit 1; }
 import sys
 from pathlib import Path
@@ -35,6 +35,8 @@ import hive_members, hive_messages as messages, hive_projects as projects
 root = Path(sys.argv[2])
 for name in ("alice", "bob", "carol", "dave", "beekeeper"):
     (root / "members" / name / "state").mkdir(parents=True, exist_ok=True)
+(root / "members/helper/state").mkdir(parents=True, exist_ok=True)
+(root / "members/helper/state/assistant.json").write_text("{}")  # as hive-assistant marks its name
 messages.initialize(root)
 projects.create(root, "agentic-hive", "Hive itself", actor="beekeeper")
 projects.create(root, "tools", "Shared tools", actor="beekeeper")
@@ -148,6 +150,19 @@ for (const size of sizes) {
     const posted = await json('fetch("/api/messages?limit=5").then(r => r.json()).then(p => p.messages.slice(-2).map(m => [m.channel, m.body]))');
     assert.deepEqual(posted, [['hive', `from the All Hive tab, ${pointer}`], ['agentic-hive', `from the workspace tab, ${pointer}`]], at);
   }
+  // The Beekeeper's assistant among all members: a note where it lives, nothing to press.
+  await evaluate('chooseWorkspace("").then(() => 1)');
+  const helper = '(c => c && {text: c.textContent, controls: c.querySelectorAll("button, a").length, left: c.getBoundingClientRect().left, right: c.getBoundingClientRect().right})(document.querySelector(\'[data-member-card="helper"]\'))';
+  const assistant = await until(helper, 15000);
+  assert.ok(assistant, `${at}: the assistant's card did not appear`);
+  assert.match(assistant.text, /assistant[\s\S]*runs in a terminal on your account: hive-assistant/, at);
+  assert.equal(assistant.controls, 0, `${at}: the assistant's card offers controls`);
+  const wide = await json('document.documentElement.clientWidth');
+  assert.ok(assistant.left >= -0.5 && assistant.right <= wide + 0.5, `${at}: the assistant's card leaves the screen`);
+  await evaluate('document.querySelector(\'[data-member-card="helper"]\').scrollIntoView({block: "center"}); 1');
+  fits(await measure([]), `${at}, all members`);
+  await shot(`${pointer}-${size}-assistant`);
+  await evaluate('localStorage.setItem("hive-workspace", "agentic-hive"); 1');
   // The unlock prompt on this screen.
   await evaluate('$("room-message").value = ""; askToken(); 1');
   assert.ok(await until('$("token-dialog").open'), at);

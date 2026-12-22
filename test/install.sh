@@ -39,13 +39,13 @@ check "install exits 0" install_into "$root"
 
 # --- 3. commands ----------------------------------------------------------------
 bin_ok() { [[ -f $BINDIR/$1 && -x $BINDIR/$1 ]] && [[ $(stat -c '%a' "$BINDIR/$1") == 755 ]]; }
-for c in hive hive-hook hive-launch hive-dash hive-web hive-attach hive-statusline hive-member hive-session; do
+for c in hive hive-hook hive-launch hive-dash hive-web hive-attach hive-statusline hive-member hive-session hive-assistant; do
   check "usr/local/bin/$c 0755" bin_ok "$c"
 done
 
 # --- 4. shared assets -----------------------------------------------------------
 asset_ok() { [[ -f $SHARE/$1 ]] && [[ $(stat -c '%a' "$SHARE/$1") == 644 ]]; }
-for a in member-instruction.md dashboard.html xterm.js xterm.css hive_members.py hive_config.py hive_devlogs.py hive_runtime.py hive_messages.py hive_prompt.py hive_inspect.py hive_projects.py guidance/product-design.md guidance/devlogs.md; do
+for a in member-instruction.md assistant-instruction.md dashboard.html xterm.js xterm.css hive_members.py hive_config.py hive_devlogs.py hive_runtime.py hive_messages.py hive_prompt.py hive_inspect.py hive_projects.py guidance/product-design.md guidance/devlogs.md; do
   check "share/agentic-hive/$a 0644" asset_ok "$a"
 done
 

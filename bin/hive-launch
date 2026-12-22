@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # hive-launch — start or attach a persistent member session in tmux.
 #
-#   hive-launch <member> [claude|codex|opencode|omp|antigravity] [dir] [-- harness args...]
+#   hive-launch [--project <workspace>] [--no-attach] <member>
+#               [claude|codex|opencode|omp|antigravity] [dir] [-- harness args...]
 #   hive-launch --list
+#
+#   --project <workspace>  a new member starts in that workspace: its working
+#                          folder (unless dir is given), channel and dev logs
+#   --no-attach            start it and return; do not open its terminal
 #
 # Members run as the `hive` account. When invoked by another user (the
 # Beekeeper), re-executes itself through sudo.
@@ -156,23 +161,53 @@ if [[ ${1:-} == --list ]]; then
   exit 0
 fi
 
-member="${1:-}"; [[ -n $member ]] || die "usage: hive-launch <member> [claude|codex|opencode|omp|antigravity] [dir] [-- args...]"
+# hive-launch's own options come first; the harness's go after "--".
+no_attach="${HIVE_LAUNCH_NO_ATTACH:-}" project=""
+while [[ ${1:-} == -* ]]; do
+  case $1 in
+    --no-attach) no_attach=1; shift ;;
+    --project) [[ $# -ge 2 ]] || die "--project needs a workspace name"; project="$2"; shift 2 ;;
+    --project=*) project="${1#*=}"; shift ;;
+    -h | --help) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+member="${1:-}"; [[ -n $member ]] || die "usage: hive-launch [--project <workspace>] [--no-attach] <member> [claude|codex|opencode|omp|antigravity] [dir] [-- args...]"
 shift
 harness=claude
-dir="$HIVE_ROOT/projects"
+dir=""
 [[ $# -gt 0 && $1 != -- ]] && { harness="$1"; shift; }
 [[ $harness != agy ]] || harness=antigravity
 case $harness in claude | codex | opencode | omp | antigravity) ;; *) die "unknown harness: $harness" ;; esac
 [[ $# -gt 0 && $1 != -- ]] && { dir="$1"; shift; }
 [[ ${1:-} == -- ]] && shift
+if [[ -n $project ]]; then
+  # Checked before anything is created, so a mistyped name leaves no member behind.
+  workspace=$(hive project show "$project" --json 2>/dev/null) || die "unknown workspace: $project (see: hive project list)"
+  [[ -n $dir ]] || dir=$(jq -r '.workdir // empty' <<<"$workspace")
+fi
+dir="${dir:-$HIVE_ROOT/projects}"
 [[ -d $dir ]] || die "no such directory: $dir"
 dir=$(readlink -f "$dir")
 
 # A public rename keeps the running environment and nest identity stable.
 if resolved=$(hive _resolve "$member" 2>/dev/null); then member=$resolved; fi
 [[ $member != beekeeper && ! -f $HIVE_ROOT/beekeepers/$member/state/beekeeper.json ]] || die "cannot launch a human Beekeeper identity"
-hive join "$member" >/dev/null
+[[ ! -f $HIVE_ROOT/members/$member/state/assistant.json ]] ||
+  die "$member is the Beekeeper's assistant: it runs in the Beekeeper's own terminal (hive-assistant), not as an agent session"
 session="hive-$member"
+if [[ -n $project ]] && tmux has-session -t "=$session" 2>/dev/null; then
+  die "$member is already running; to move it: hive project switch $project $member --use-dir, then hive-member restart $member --no-attach --fresh"
+fi
+hive join "$member" >/dev/null
+# The profile names the workspace before the session starts, so the member's
+# first Hive hint, its channel and its dev logs are right from its first prompt.
+if [[ -n $project ]]; then
+  hive project switch "$project" "$member" >/dev/null || die "could not put $member in workspace $project"
+  # A later wake goes to the same folder as this launch.
+  python3 "$SHARE/hive_members.py" update "$member" --dir "$dir" >/dev/null || die "could not save $member's working folder"
+fi
 
 # A member gets the same commands wherever it is launched from: a login shell,
 # sudo or the dashboard service (whose PATH lacks the account's own bin
@@ -204,7 +239,7 @@ if ! tmux has-session -t "=$session" 2>/dev/null; then
   echo "hive-launch: started $session ($harness in $dir)"
 fi
 
-[[ -n ${HIVE_LAUNCH_NO_ATTACH:-} ]] && exit 0
+[[ -n $no_attach ]] && exit 0
 
 if [[ -n ${TMUX:-} ]]; then
   exec tmux switch-client -t "=$session"

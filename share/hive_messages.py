@@ -52,6 +52,12 @@ def human(root, member):
     return member == "beekeeper" or (Path(root) / "beekeepers" / member / "state/beekeeper.json").is_file()
 
 
+def assistant(root, member):
+    """The Beekeeper's own helper (hive-assistant). Like a person, it reads its
+    requests when it chooses: Hive never wakes it or types into its terminal."""
+    return (nest(root, member) / hive_members.ASSISTANT).is_file()
+
+
 def nest(root, member):
     section = "beekeepers" if member != "beekeeper" and human(root, member) else "members"
     return Path(root) / section / member / "state"
@@ -657,7 +663,9 @@ def targets(root, sender, body, channel=None):
             # In a project's channel "all" is that project. In the whole-Hive
             # chat, a direct message or any other channel it is every member.
             scope = channel_project(root, channel, roster["members"])
-            result.update(r["member"] for r in roster["members"] if scope is None or r.get("project") == scope)
+            # The Beekeeper's assistant is not one of the agents "all" means.
+            result.update(r["member"] for r in roster["members"]
+                          if not r.get("assistant") and (scope is None or r.get("project") == scope))
         elif tag in roster["teams"]:
             result.update(roster["teams"][tag])
         elif human(root, tag):
@@ -1185,7 +1193,7 @@ def dispatch(root, row, *, retry=False):
     rows = records(root)
     reg = registry(root)
     for member in row.get("recipients", []):
-        if human(root, member) or not actionable(rows, row, member):
+        if human(root, member) or assistant(root, member) or not actionable(rows, row, member):
             continue
         if not eligible(root, reg, row, member):
             continue

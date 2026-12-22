@@ -47,6 +47,14 @@ assert(card.includes('data-edit-member="astra-master"'));
 renderMembers([{member: 'astra-master', state: 'dead'}]);
 assert($('members').innerHTML.includes('data-action="wake"'));
 
+// The Beekeeper's own assistant has a name here but no session Hive runs:
+// its card explains where it lives and offers nothing to wake, stop or open.
+renderMembers([{member: 'helper', name: 'helper', state: 'never', running: false, assistant: true}]);
+card = $('members').innerHTML;
+assert(card.includes('<span class="badge">assistant</span>'));
+assert(card.includes('<code>hive-assistant</code>'));
+for (const control of ['data-action=', 'data-terminal=', 'data-copy=', 'data-edit-member=']) assert(!card.includes(control), control);
+
 currentMemberTab = 'idle';
 renderMembers([{member: 'astra-master', state: 'idle'}]);
 assert($('members').innerHTML.includes('data-terminal="astra-master"'));

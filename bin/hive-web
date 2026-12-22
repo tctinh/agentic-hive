@@ -657,6 +657,8 @@ def members(generation, now, room_entries):
             "name": profile["name"],
             "team": profile["team"],
             "project": profile.get("project"),
+            # The Beekeeper's own helper (hive-assistant): shown, never launched from here.
+            "assistant": bool(profile.get("assistant")),
             "workdir": profile["workdir"] or launch.get("dir") or cwd or str(HIVE_ROOT / "projects"),
             "state": state,
             "running": live_pid is not None if panes is not None else None,

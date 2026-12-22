@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 HANDLE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+ASSISTANT = "assistant.json"  # in a nest's state folder; written by hive-assistant
 
 
 def profiles(root):
@@ -24,11 +25,16 @@ def profiles(root):
             value = {}
         name, team, workdir = value.get("name", nest.name), value.get("team"), value.get("workdir")
         project = value.get("project")
-        result.append({"member": nest.name,
-                       "name": name if isinstance(name, str) and HANDLE.fullmatch(name) else nest.name,
-                       "project": project if isinstance(project, str) and HANDLE.fullmatch(project) else None,
-                       "team": team if isinstance(team, str) and HANDLE.fullmatch(team) else None,
-                       "workdir": workdir if isinstance(workdir, str) and workdir.startswith("/") else None})
+        row = {"member": nest.name,
+               "name": name if isinstance(name, str) and HANDLE.fullmatch(name) else nest.name,
+               "project": project if isinstance(project, str) and HANDLE.fullmatch(project) else None,
+               "team": team if isinstance(team, str) and HANDLE.fullmatch(team) else None,
+               "workdir": workdir if isinstance(workdir, str) and workdir.startswith("/") else None}
+        if (nest / "state" / ASSISTANT).is_file():
+            # The Beekeeper's own helper (hive-assistant): a name in the Room,
+            # not an agent session. Hive never starts it or types into it.
+            row["assistant"] = True
+        result.append(row)
     return result
 
 

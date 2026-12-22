@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+# hive-assistant — the Beekeeper's own Hive helper: a tmux session on your account.
+#
+#   hive-assistant [--as <name>] [--no-attach] [program [args...]]
+#                          start the session, or attach when it is running.
+#                          program: claude, omp, codex, opencode, agy or any
+#                          other; with none you get a shell and type one there.
+#   hive-assistant status  where it runs, under which name, with which manual
+#   hive-assistant guide   print the manual the assistant works from
+#   hive-assistant stop    end the session (its folder and notes stay)
+#
+# The session runs as YOU, not as the account the agents share, in a private
+# folder that holds the manual (AGENTS.md). An agent program started there
+# knows how to operate Hive: ask it to add an agent to a workspace, move one,
+# restart one, and so on. Detach with Ctrl-b d.
+set -euo pipefail
+
+HIVE_ROOT="${HIVE_ROOT:-/srv/hive}"
+HIVE_USER="${HIVE_USER:-hive}"
+BIN="$(dirname "$(readlink -f "$0")")"
+SHARE="${HIVE_SHARE:-$BIN/../share/agentic-hive}"
+[[ -d $SHARE ]] || SHARE="$BIN/../share"
+GUIDE="$SHARE/assistant-instruction.md"
+SESSION=hive-assistant
+FOLDER="${HIVE_ASSISTANT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/hive-assistant}"
+
+[[ ! -d $FOLDER ]] || FOLDER=$(readlink -f "$FOLDER")
+
+die() { printf 'hive-assistant: %s\n' "$*" >&2; exit 1; }
+say() { printf 'hive-assistant: %s\n' "$*"; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+# Inner mode: runs inside the tmux pane, in the assistant's folder.
+#
+# How each program gets the manual:
+#   omp, codex, opencode, agy   read AGENTS.md in the folder they start in.
+#   claude                      never reads AGENTS.md, and reads a folder's
+#                               CLAUDE.md only after that folder was trusted, so
+#                               a first run would know nothing. It is given the
+#                               manual as a system prompt instead, the way
+#                               hive-launch gives agents theirs. No CLAUDE.md is
+#                               written: omp would read it on top of AGENTS.md.
+if [[ ${1:-} == --run ]]; then
+  shift
+  printf 'Hive assistant "%s" on the account %s. Hive: %s\n' "${HIVE_MEMBER:-?}" "$(id -un)" "$HIVE_ROOT"
+  if (($#)); then
+    program=$1; shift
+    if [[ ${program##*/} == claude ]]; then
+      "$program" --append-system-prompt "$(cat "$PWD/AGENTS.md")" "$@" || true
+    else
+      "$program" "$@" || true
+    fi
+    printf '\n[%s ended; this shell stays open]\n' "$program"
+  fi
+  cat <<EOF
+Start an agent program here: claude, omp, codex, opencode, agy.
+Each gets the manual (AGENTS.md in this folder) by itself.
+For any other program, tell it first: read AGENTS.md
+Leave the session running: Ctrl-b d. Come back: hive-assistant
+EOF
+  # bash, whatever the login shell: .shellrc gives a hand-typed "claude" the manual too.
+  exec bash --rcfile "$PWD/.shellrc"
+fi
+
+# The manual with this assistant's own facts in front.
+guide() { # name
+  [[ -f $GUIDE ]] || die "the manual is missing: $GUIDE"
+  cat <<EOF
+<!-- Written by hive-assistant from $GUIDE at every start.
+     Changes here are lost: keep your own notes in notes.md. -->
+# Hive assistant
+
+- Your name in Hive: \`$1\` (\`HIVE_MEMBER\`).
+- This account: \`$(id -un)\`. Every agent runs as the shared account \`$HIVE_USER\`.
+- Hive root: \`$HIVE_ROOT\` (\`\$HIVE_ROOT\` below).
+- This folder: \`$FOLDER\`. Only this account can read or write it.
+
+EOF
+  cat "$GUIDE"
+}
+
+verb=start
+case ${1:-} in
+  status | guide | stop) verb=$1; shift ;;
+  -h | --help | help) usage; exit 0 ;;
+esac
+name="" no_attach=0
+while (($#)); do
+  case $1 in
+    --as) [[ $# -ge 2 ]] || die "--as needs a name"; name="$2"; shift 2 ;;
+    --as=*) name="${1#*=}"; shift ;;
+    --no-attach) no_attach=1; shift ;;
+    --) shift; break ;;
+    -*) die "unknown option: $1 (options come before the program)" ;;
+    *) break ;;
+  esac
+done
+[[ $verb == start || $# -eq 0 ]] || die "$verb takes no program"
+
+saved=$(cat "$FOLDER/name" 2>/dev/null || true)
+asked=$name
+name="${name:-${HIVE_ASSISTANT_NAME:-${saved:-assistant}}}"
+[[ $name =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || die "invalid name: $name (lowercase letters, digits, . _ -)"
+
+if [[ $verb == guide ]]; then guide "$name"; exit 0; fi
+
+# Everything below is the Beekeeper's own account acting. Agents share one
+# account and can read and type into each other's terminals, so an assistant
+# started there would be one more agent with a misleading name.
+[[ $(id -un) != "$HIVE_USER" ]] ||
+  die "this runs on the Beekeeper's own account, not as '$HIVE_USER', the account every agent shares (the dashboard's host shell is '$HIVE_USER' too). Log in as yourself, by SSH or at the machine, and run it there."
+
+command -v tmux >/dev/null || die "tmux is not installed; the assistant lives in a tmux session"
+running() { tmux has-session -t "=$SESSION" 2>/dev/null; }
+session_name() { tmux show-environment -t "=$SESSION" HIVE_MEMBER 2>/dev/null | sed -n 's/^HIVE_MEMBER=//p'; }
+
+case $verb in
+  stop)
+    if running; then tmux kill-session -t "=$SESSION"; say "stopped. Its folder and notes stay in $FOLDER"
+    else say "not running"; fi
+    exit 0 ;;
+  status)
+    if running; then say "running as '$(session_name)' in tmux session $SESSION (attach: hive-assistant)"
+    else say "not running (start: hive-assistant [program])"; fi
+    say "name in Hive: $name$([[ -f $HIVE_ROOT/members/$name/state/assistant.json ]] || printf ' (not registered yet)')"
+    say "folder: $FOLDER"
+    if [[ ! -f $FOLDER/AGENTS.md ]]; then say "manual: not written yet"
+    elif guide "$name" | cmp -s - "$FOLDER/AGENTS.md"; then say "manual: AGENTS.md matches $GUIDE"
+    else say "manual: AGENTS.md differs from $GUIDE; the next start rewrites it"; fi
+    if sudo -n -u "$HIVE_USER" true 2>/dev/null; then say "can act as '$HIVE_USER' without a password: yes"
+    else say "can act as '$HIVE_USER' without a password: NO. Starting, stopping and looking at agents will fail until sudo allows it"; fi
+    exit 0 ;;
+esac
+
+[[ -f $HIVE_ROOT/.room-generation ]] || die "$HIVE_ROOT is not an initialized Hive"
+[[ -w $HIVE_ROOT/members ]] || die "this account cannot write $HIVE_ROOT/members: add it to the '$HIVE_USER' group and log in again"
+if running; then
+  current=$(session_name)
+  [[ -z $asked || $asked == "$current" ]] || die "already running as '$current'; stop it first (hive-assistant stop) to use the name '$asked'"
+  name="${current:-$name}"
+fi
+
+# --- the private folder ------------------------------------------------------
+# The manual steers a program that can act as you. It must sit where no agent
+# can write: outside the Hive tree, owned by you, closed to group and others.
+(
+  umask 077
+  mkdir -p "$FOLDER"
+) || die "cannot create $FOLDER"
+folder=$(readlink -f "$FOLDER"); root=$(readlink -f "$HIVE_ROOT")
+[[ $folder != "$root" && $folder != "$root"/* ]] ||
+  die "the assistant's folder must be outside $HIVE_ROOT, where every agent can write: $folder"
+[[ -O $folder ]] || die "$folder belongs to another account; the assistant's folder must be your own"
+chmod 700 "$folder" || die "cannot close $folder to other accounts"
+FOLDER=$folder
+(
+  umask 077
+  tmp=$(mktemp "$FOLDER/.AGENTS.XXXXXX")
+  guide "$name" >"$tmp" && mv -f "$tmp" "$FOLDER/AGENTS.md"
+  # The session's shell: your own settings, then "claude" with the manual (see --run above).
+  cat >"$FOLDER/.shellrc" <<EOF
+# Written by hive-assistant at every start.
+[[ ! -f ~/.bashrc ]] || . ~/.bashrc
+claude() { command claude --append-system-prompt "\$(cat $(printf '%q' "$FOLDER/AGENTS.md"))" "\$@"; }
+EOF
+  [[ -e $FOLDER/notes.md ]] || cat >"$FOLDER/notes.md" <<'EOF'
+# Notes about this Hive
+
+Facts the Beekeeper told the assistant or the assistant checked itself: where
+the source lives, which program and model each kind of agent uses, how agents
+are named, what must never be restarted. The assistant reads this at the start
+of a session and keeps it short and current.
+EOF
+  printf '%s\n' "$name" >"$FOLDER/name"
+) || die "cannot write the manual into $FOLDER"
+
+# --- the name in Hive --------------------------------------------------------
+nest="$HIVE_ROOT/members/$name"
+if [[ ! -f $nest/state/assistant.json ]]; then
+  [[ $name != beekeeper && ! -f $HIVE_ROOT/beekeepers/$name/state/beekeeper.json ]] ||
+    die "'$name' is a Beekeeper's own name; the assistant posts under its own (--as <name>)"
+  [[ ! -f $nest/state/launch.json ]] && ! [[ -f $HIVE_ROOT/telemetry/members/$name.json ]] ||
+    die "'$name' is an agent that Hive runs; choose another name (--as <name>)"
+  (
+    umask 002 # the nest is part of the shared tree, like every member's
+    HIVE_ROOT="$HIVE_ROOT" "$BIN/hive" join "$name" >/dev/null
+    jq -n --arg account "$(id -un)" --arg since "$(date --iso-8601=seconds)" \
+      '{account: $account, since: $since, note: "The Beekeeper'"'"'s own helper (hive-assistant). Hive never starts it or types into it."}' \
+      >"$nest/state/assistant.json"
+  ) || die "could not register '$name' in $HIVE_ROOT"
+  say "'$name' is now your assistant's name in Hive"
+fi
+
+# --- the session -------------------------------------------------------------
+if ! running; then
+  tmux new-session -d -s "$SESSION" -c "$FOLDER" \
+    -e "HIVE_MEMBER=$name" -e "HIVE_ASSISTANT=1" -e "HIVE_ROOT=$HIVE_ROOT" -e "HIVE_USER=$HIVE_USER" \
+    -- "$(readlink -f "$0")" --run "$@"
+  say "started as '$name' in $FOLDER${1:+ with $1}"
+elif (($#)); then
+  say "already running; '$1' was not started. Leave the program in the session and type the new one there."
+fi
+
+((no_attach)) && exit 0
+if [[ -n ${TMUX:-} ]]; then
+  exec tmux switch-client -t "=$SESSION"
+elif [[ -t 0 && -t 1 ]]; then
+  exec tmux attach-session -t "=$SESSION"
+fi
+say "open it from a terminal with: hive-assistant"
